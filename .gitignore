@@ -1,0 +1,23 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Host configuration and credentials
+/config.json
+*.env
+*.env.*
+!/config.example.json
+
+# TLS material, service state and generated data
+/certs/
+/data/
+/logs/
+/uploads/
+/backups/
+/outputs/
+*.sqlite3
+*.sqlite3-*
+
+# Diagnostic dumps can contain host and process details
+app/nvidia-bug-report.log*

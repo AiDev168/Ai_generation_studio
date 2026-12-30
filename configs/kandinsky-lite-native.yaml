@@ -1,0 +1,139 @@
+checkpoint: lite-distill
+paths:
+  dit: /srv/ai/generation/models/Kandinsky-6.0-Lite-distill-5s-Diffusers/transformer/diffusion_pytorch_model.safetensors
+  vae: /srv/ai/generation/models/Kandinsky-6.0-Lite-distill-5s-Diffusers/vae
+  qwen: /srv/ai/generation/models/Kandinsky-6.0-Lite-distill-5s-Diffusers/text_encoder
+  clip: /srv/ai/generation/models/Kandinsky-6.0-Lite-distill-5s-Diffusers/text_encoder_2
+  dit_export: null
+dit:
+  in_visual_dim: 16
+  out_visual_dim: 16
+  in_text_dim: 3584
+  in_text_dim2: 768
+  time_dim: 512
+  patch_size:
+  - 1
+  - 2
+  - 2
+  model_dim: 1792
+  ff_dim: 7168
+  num_text_blocks: 2
+  num_visual_blocks: 32
+  axes_dims:
+  - 16
+  - 24
+  - 24
+  visual_cond: true
+  is_multimodal: true
+  visual_token_type_num_embeddings: 2
+  in_audio_dim: 40
+  out_audio_dim: 40
+  model_dim_a: 896
+  time_dim_a: 512
+  ff_dim_a: 3584
+  axes_dims_a:
+  - 16
+  - 24
+  - 24
+  audio_freqs_scaling: 0.144
+  text_token_padding: true
+  ca_rope: true
+  cross_gates: true
+  fix_modulation: true
+generation:
+  height: 480
+  width: 864
+  sample_frames: 121
+  latent_frames: 31
+  num_steps: 10
+  guidance_weight: 1.0
+  scheduler_scale: 5.0
+  scale_factor:
+  - 1.0
+  - 2.0
+  - 2.0
+  visual_cond_scheme: pretrain
+  max_area: null
+  image_divisibility: 16
+cache:
+  mode: none
+  magcache: null
+  navicache: null
+  adataylor: null
+piflow:
+  enabled: true
+  dx_num_grid_points: 10
+  eps: 1.0e-06
+  final_step_size_scale: 0.5
+  num_policy_substeps: 128
+  shift: 5.0
+speed:
+  enabled: false
+  scales:
+  - 1.0
+  - 0.5
+  - 1.0
+  transition_times:
+  - 0.99
+  - 0.92
+  delta: 0.01
+  spectrum_a: 834.507821
+  spectrum_beta: 2.54376768
+  audio_alignment: euler
+  audio_alignment_substeps: 1
+text_embedder:
+  max_length: 1024
+  quantized_qwen: false
+  release_after_encode: false
+beautifier:
+  name: qwen25
+  model_path: null
+audio_vae:
+  mode: 44k
+  need_vae_encoder: true
+  need_vae_decoder: true
+  tod_vae_ckpt: /srv/ai/generation/models/Kandinsky-6.0-Lite-distill-5s-Diffusers/audio_vae
+  scaling_factor: 0.417
+vocoder:
+  ckpt: /srv/ai/generation/models/Kandinsky-6.0-Lite-distill-5s-Diffusers/vocoder
+offload:
+  strategy: block
+  pin_memory: true
+profile:
+  mode: none
+compile:
+  strategy: none
+  aoti:
+    max_autotune: true
+    coordinate_descent_tuning: true
+    epilogue_fusion: true
+    shape_padding: true
+    package_constants_in_so: false
+    cudagraphs: false
+    force_same_precision: false
+    cache_dir: null
+attention:
+  engine: sage
+sr:
+  enabled: false
+  checkpoint_path: null
+  vae_path: null
+  source_vae_path: null
+  latent_upscaler_config: null
+  mode: pixel
+  kvae_bridge: false
+  vae_backend: torch
+  device: cuda:0
+  dit_overrides: null
+  instruct_type_override: noise
+  resolution_scale: 2.25
+  num_steps: 5
+  overlap: 0.2
+  tiles_batch_size: 1
+  seed: 42
+  decode_segment_frames: 4
+  decode_spatial_splits: 1
+  decode_spatial_overlap: 4
+  lu_load_scales: null
+  target_resolution: null
+  target_resize_mode: fit

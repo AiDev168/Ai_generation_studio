@@ -1,0 +1,10 @@
+{
+  "host": "127.0.0.1",
+  "port": 8780,
+  "auth": {
+    "username": "admin",
+    "password_hash": "REPLACE_WITH_PBKDF2_SHA256_HASH"
+  },
+  "tls_cert": "/absolute/path/to/server.crt",
+  "tls_key": "/absolute/path/to/server.key"
+}
