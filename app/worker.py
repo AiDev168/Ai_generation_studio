@@ -6,11 +6,8 @@ import gc
 import json
 import os
 import sys
-import threading
 import time
 import traceback
-import uuid
-from datetime import datetime, timezone
 from pathlib import Path
 
 MODE = sys.argv[1] if len(sys.argv) > 1 else ""
@@ -20,24 +17,15 @@ HIDREAM_MODEL = BASE / "models/HiDream-O1-Image"
 KANDINSKY_MODEL = BASE / "models/Kandinsky-6.0-Lite-distill-5s-Diffusers"
 KANDINSKY_REPO = BASE / "runtime/kandinsky-6"
 STUDIO_CONFIG_DIR = BASE / "studio_panel/configs"
-TRITON_CACHE_DIR = BASE / "studio_panel/data/triton-cache"
-GPU1_LOCK_PATH = BASE / "studio_panel/data/gpu1-worker.lock"
-TRITON_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-os.environ["TRITON_CACHE_DIR"] = str(TRITON_CACHE_DIR)
 
 PROTOCOL = sys.stdout
 sys.stdout = sys.stderr
-PROTOCOL_LOCK = threading.Lock()
-WORKER_INSTANCE_ID = os.environ.get("STUDIO_WORKER_INSTANCE_ID", "")
 
 
 def emit(event_type: str, **fields):
     payload = {"type": event_type, "time": time.time(), **fields}
-    if WORKER_INSTANCE_ID:
-        payload.setdefault("worker_instance_id", WORKER_INSTANCE_ID)
-    with PROTOCOL_LOCK:
-        PROTOCOL.write(json.dumps(payload, ensure_ascii=False, default=str) + "\n")
-        PROTOCOL.flush()
+    PROTOCOL.write(json.dumps(payload, ensure_ascii=False, default=str) + "\n")
+    PROTOCOL.flush()
 
 
 class CancelledByUser(BaseException):
@@ -51,99 +39,8 @@ class ModelWorker:
         self.processor = None
         self.pipe = None
         self.kandinsky_native = False
-        self.kandinsky_backend = None
         self.kandinsky_pipeline_module = None
-        self.runtime_identity = None
-        self.runtime_attestation = {"schema_version": 1, "state": "unloaded", "failure_reasons": []}
-        self.worker_instance_id = uuid.uuid4().hex
-        self.gpu1_lock_fd = None
-        self.snapshot_manifest_cache = {}
         self.mode = MODE
-
-    def _acquire_gpu1_lifetime_lock(self):
-        """Cooperatively exclude other Studio Workers before importing torch."""
-        import fcntl
-        if self.gpu1_lock_fd is not None:
-            return
-        GPU1_LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(GPU1_LOCK_PATH, os.O_CREAT | os.O_RDWR, 0o600)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            os.close(fd)
-            raise RuntimeError("Another Generation Studio Worker owns the cooperative GPU1 lifetime lock") from exc
-        self.gpu1_lock_fd = fd
-
-    def _release_gpu1_lifetime_lock(self):
-        fd = self.gpu1_lock_fd
-        self.gpu1_lock_fd = None
-        if fd is None:
-            return
-        try:
-            import fcntl
-            fcntl.flock(fd, fcntl.LOCK_UN)
-        finally:
-            os.close(fd)
-
-    def _run_attested_loader(self, *, engine, model_id, revision, backend, snapshot_root, loader, loaded_objects):
-        """Capture full snapshot manifests around one ordinary model load."""
-        from attestation import _mount_evidence, make_attestation, object_readback, snapshot_manifest, snapshot_tree_state
-
-        load_started_at = time.time()
-        failures = []
-        root_key = str(Path(snapshot_root).resolve())
-        try:
-            cached = self.snapshot_manifest_cache.get(root_key)
-            current_state = snapshot_tree_state(snapshot_root) if cached else None
-            manifest_before = cached if cached and cached.get("tree_state_sha256") == current_state else snapshot_manifest(snapshot_root)
-        except Exception as exc:
-            manifest_before = None
-            failures.append("pre_load_manifest_failed:" + type(exc).__name__)
-        try:
-            mount_before = _mount_evidence(snapshot_root)
-        except Exception as exc:
-            mount_before = None
-            failures.append("pre_load_mount_evidence_failed:" + type(exc).__name__)
-        load_error = None
-        try:
-            loader()
-        except BaseException as exc:
-            load_error = exc
-        loaded_at = time.time()
-        try:
-            state_after = snapshot_tree_state(snapshot_root)
-        except Exception as exc:
-            state_after = None
-            failures.append("post_load_tree_state_failed:" + type(exc).__name__)
-        try:
-            mount_after = _mount_evidence(snapshot_root)
-        except Exception as exc:
-            mount_after = None
-            failures.append("post_load_mount_evidence_failed:" + type(exc).__name__)
-        evidence = {}
-        for name, obj in loaded_objects().items():
-            if obj is not None:
-                try:
-                    evidence[name] = object_readback(obj, snapshot_root)
-                except Exception as exc:
-                    evidence[name] = {"class": f"{type(obj).__module__}.{type(obj).__qualname__}", "readback_error": type(exc).__name__}
-        record = make_attestation(
-            engine=engine, model_id=model_id, revision=revision, backend=backend,
-            snapshot_root=snapshot_root, manifest_before=manifest_before,
-            manifest_after=None, mount_before=mount_before,
-            mount_after=mount_after, objects=evidence, worker_pid=os.getpid(),
-            worker_instance_id=self.worker_instance_id, loaded_at=loaded_at,
-            extra_failures=failures + (["loader_failed:" + type(load_error).__name__] if load_error else []),
-            state_after=state_after, load_started_at=load_started_at,
-        )
-        if manifest_before and state_after == manifest_before.get("tree_state_sha256"):
-            self.snapshot_manifest_cache[root_key] = manifest_before
-        else:
-            self.snapshot_manifest_cache.pop(root_key, None)
-        self.runtime_attestation = record
-        emit("runtime_attestation", attestation=record)
-        if load_error:
-            raise load_error
 
     def verify_gpu1(self):
         import torch
@@ -168,7 +65,6 @@ class ModelWorker:
         return name
 
     def load(self):
-        self._acquire_gpu1_lifetime_lock()
         self.torch = __import__("torch")
         gpu_name = self.verify_gpu1()
         emit("loading", message=("در حال بارگذاری HiDream O1 روی GPU1" if self.mode == "image" else "در حال بارگذاری Kandinsky 6 روی GPU1"), gpu=gpu_name)
@@ -183,14 +79,6 @@ class ModelWorker:
 
     def load_hidream(self):
         hidream_revision = "0b0901d99f200389e138c61946af1185f5f49a13"
-        self._run_attested_loader(
-            engine="hidream", model_id="HiDream-O1-Image", revision=hidream_revision,
-            backend="hidream", snapshot_root=HIDREAM_MODEL,
-            loader=lambda: self._load_hidream_objects(hidream_revision),
-            loaded_objects=lambda: {"model": self.model, "processor": self.processor},
-        )
-
-    def _load_hidream_objects(self, hidream_revision):
         if not (HIDREAM_REPO / "inference.py").is_file() or not (HIDREAM_MODEL / "config.json").is_file():
             raise RuntimeError("فایل‌های HiDream در مسیر مصوب پیدا نشدند")
         if not (HIDREAM_MODEL / f".cache/huggingface/trees/{hidream_revision}.json").is_file():
@@ -207,7 +95,6 @@ class ModelWorker:
             str(HIDREAM_MODEL), torch_dtype=self.torch.bfloat16,
             device_map="cuda", local_files_only=True,
         ).eval()
-        self.runtime_identity = {"engine": "hidream", "model_id": "HiDream-O1-Image", "revision": hidream_revision, "backend": "hidream", "dtype": "bfloat16", "package_versions": self.package_versions(("torch", "transformers", "accelerate"))}
         tokenizer = self.processor.tokenizer if hasattr(self.processor, "tokenizer") else self.processor
         tokenizer.boi_token = "<|boi_token|>"
         tokenizer.bor_token = "<|bor_token|>"
@@ -216,82 +103,7 @@ class ModelWorker:
         tokenizer.tms_token = "<|tms_token|>"
         self.hidream_pipeline = hidream_pipeline
 
-    def _release_kandinsky_backend(self):
-        """Release the current Kandinsky backend before loading the other one."""
-        if self.pipe is not None:
-            from attestation import unloaded_attestation
-            self.runtime_attestation = unloaded_attestation(os.getpid(), self.worker_instance_id, time.time())
-            emit("runtime_attestation", attestation=self.runtime_attestation)
-        old_pipe = self.pipe
-        self.pipe = None
-        self.kandinsky_native = False
-        self.kandinsky_backend = None
-        del old_pipe
-        gc.collect()
-        if self.torch is not None and self.torch.cuda.is_available():
-            self.torch.cuda.synchronize()
-            self.torch.cuda.empty_cache()
-
-    def _assert_gpu1_load_headroom(self):
-        free_bytes, _total_bytes = self.torch.cuda.mem_get_info(0)
-        free_gib = free_bytes / (1024 ** 3)
-        if free_gib < 20.0:
-            raise RuntimeError(
-                f"GPU1 برای بارگذاری Kandinsky فضای کافی ندارد: {free_gib:.2f} GiB آزاد است؛ "
-                "برای جلوگیری از تداخل، بارگذاری متوقف شد."
-            )
-
     def load_kandinsky(self):
-        """Load the exact Diffusers pipeline used by the successful standalone T2AV/I2AV tests."""
-        revision = "4c487e8b4aeeb9059e5a77905aa2ddb59ec28f81"
-        self._run_attested_loader(
-            engine="kandinsky", model_id="Kandinsky-6.0-Lite-distill-5s-Diffusers",
-            revision=revision, backend="diffusers", snapshot_root=KANDINSKY_MODEL,
-            loader=lambda: self._load_kandinsky_diffusers(revision),
-            loaded_objects=lambda: {"pipeline": self.pipe},
-        )
-
-    def _load_kandinsky_diffusers(self, revision):
-        if not (KANDINSKY_MODEL / "model_index.json").is_file():
-            raise RuntimeError("فایل‌های Diffusers Kandinsky در مسیر محلی پیدا نشدند")
-        if not (KANDINSKY_MODEL / f".cache/huggingface/trees/{revision}.json").is_file():
-            raise RuntimeError("Metadata مربوط به Revision مصوب Kandinsky پیدا نشد")
-        self._assert_gpu1_load_headroom()
-        from diffusers import Kandinsky6TI2VAPipeline
-        self.pipe = Kandinsky6TI2VAPipeline.from_pretrained(
-            str(KANDINSKY_MODEL),
-            torch_dtype=self.torch.bfloat16,
-            local_files_only=True,
-        )
-        self.pipe.transformer.set_attention_backend("native")
-        self.pipe.enable_model_cpu_offload()
-        self.pipe.vae.enable_tiling()
-        self.kandinsky_backend = "diffusers"
-        self.runtime_identity = {"engine": "kandinsky", "model_id": "Kandinsky-6.0-Lite-distill-5s-Diffusers", "revision": revision, "backend": "diffusers", "dtype": "bfloat16", "package_versions": self.package_versions(("torch", "diffusers", "transformers"))}
-        self.kandinsky_native = False
-        emit(
-            "model_info",
-            engine="diffusers",
-            attention="native-sdpa",
-            offload="model-cpu-offload",
-            dtype="bfloat16",
-            checkpoint_revision=revision,
-            supported_modes=["t2av", "i2av"],
-        )
-
-    def ensure_kandinsky_backend(self, target: str):
-        if target not in ("diffusers", "native"):
-            raise ValueError(f"Unknown Kandinsky backend: {target}")
-        if self.pipe is not None and getattr(self, "kandinsky_backend", None) == target:
-            return
-        self._release_kandinsky_backend()
-        self._assert_gpu1_load_headroom()
-        if target == "diffusers":
-            self.load_kandinsky()
-        else:
-            self._load_kandinsky_native()
-
-    def _load_kandinsky_native(self):
         """Load the pinned native Kandinsky pipeline, not the limited Diffusers wrapper.
 
         The native pipeline is required for first+last-frame, audio-to-video and
@@ -299,14 +111,6 @@ class ModelWorker:
         offline mode prevents a Hub fallback or an unapproved download.
         """
         kandinsky_revision = "4c487e8b4aeeb9059e5a77905aa2ddb59ec28f81"
-        self._run_attested_loader(
-            engine="kandinsky", model_id="Kandinsky-6.0-Lite-distill-5s-Diffusers",
-            revision=kandinsky_revision, backend="native", snapshot_root=KANDINSKY_MODEL,
-            loader=lambda: self._load_kandinsky_native_objects(kandinsky_revision),
-            loaded_objects=lambda: {"pipeline": self.pipe},
-        )
-
-    def _load_kandinsky_native_objects(self, kandinsky_revision):
         if not (KANDINSKY_MODEL / f".cache/huggingface/trees/{kandinsky_revision}.json").is_file():
             raise RuntimeError("Metadata مربوط به Revision مصوب Kandinsky پیدا نشد؛ بارگذاری متوقف شد")
         required = {
@@ -378,8 +182,6 @@ class ModelWorker:
             "kandinsky.pipeline.pipeline", fromlist=["denoising_progress"]
         )
         self.kandinsky_native = True
-        self.kandinsky_backend = "native"
-        self.runtime_identity = {"engine": "kandinsky", "model_id": "Kandinsky-6.0-Lite-distill-5s-Diffusers", "revision": kandinsky_revision, "backend": "native", "dtype": "bfloat16", "package_versions": self.package_versions(("torch", "kandinsky"))}
         emit(
             "model_info",
             engine="native",
@@ -389,29 +191,8 @@ class ModelWorker:
             checkpoint_revision="4c487e8b4aeeb9059e5a77905aa2ddb59ec28f81",
         )
 
-    @staticmethod
-    def package_versions(names):
-        from importlib.metadata import PackageNotFoundError, version
-        result = {}
-        for name in names:
-            try:
-                result[name] = version(name)
-            except PackageNotFoundError:
-                result[name] = None
-        return result
-
-    def generate(self, job_id: str, request: dict, execution_target: dict):
+    def generate(self, job_id: str, request: dict):
         start = time.monotonic()
-        if self.mode == "video":
-            operation = str((request.get("params") or {}).get("generation_mode", "t2av"))
-            self.ensure_kandinsky_backend("diffusers" if operation in ("t2av", "i2av") else "native")
-        actual = dict(self.runtime_identity or {})
-        actual["operation_id"] = (str((request.get("params") or {}).get("generation_mode", "t2av")) if self.mode == "video" else ("image_edit" if request.get("uploaded_paths") else "text_to_image"))
-        actual["backend"] = getattr(self, "kandinsky_backend", "hidream") if self.mode == "video" else "hidream"
-        emit("runtime_identity", job_id=job_id, identity=actual)
-        required = ("engine", "model_id", "revision", "operation_id", "backend")
-        if any(not actual.get(k) or actual.get(k) != execution_target.get(k) for k in required):
-            raise RuntimeError("Loaded runtime identity does not match the persisted execution target")
         emit("job_started", job_id=job_id, phase="آماده‌سازی درخواست", started_at=time.time())
         if self.mode == "image":
             result = self.generate_image(job_id, request)
@@ -496,187 +277,6 @@ class ModelWorker:
         return str(output)
 
     def generate_video(self, job_id: str, request: dict):
-        """Use the proven Diffusers route for T2AV/I2AV and native route for advanced modes."""
-        params = request.get("params") or {}
-        mode = str(params.get("generation_mode", "t2av"))
-        if mode in ("t2av", "i2av"):
-            self.ensure_kandinsky_backend("diffusers")
-            return self.generate_video_diffusers(job_id, request)
-        if mode in ("first_last", "a2v", "v2a"):
-            self.ensure_kandinsky_backend("native")
-            return self.generate_video_native(job_id, request)
-        raise ValueError("حالت تولید ویدئو نامعتبر است")
-
-    def generate_video_diffusers(self, job_id: str, request: dict):
-        """Known-good Diffusers path, matching the successful standalone validation."""
-        import inspect
-        from PIL import Image
-        from diffusers.utils import encode_video
-
-        params = request.get("params") or {}
-        prompt = str(request.get("prompt", "")).strip()
-        if not prompt:
-            raise ValueError("پرامپت ویدئو خالی است")
-        mode = str(params.get("generation_mode", "t2av"))
-        if mode not in ("t2av", "i2av"):
-            raise ValueError("Diffusers در این پنل فقط T2AV و I2AV را اجرا می‌کند")
-
-        speech_text = str(params.get("speech_text", "")).strip()
-        speech_enabled = bool(params.get("speech_enabled", False))
-        audio_description = str(params.get("audio_description", "")).strip()
-        if speech_enabled and not speech_text:
-            raise ValueError("برای تولید گفتار، متن گفتار را وارد کنید")
-        if speech_enabled:
-            prompt += f"\nThe visible speaker clearly says <S>{speech_text}<E>."
-        if audio_description:
-            prompt += f"\n<AUDCAP>{audio_description}<ENDAUDCAP>"
-
-        width = int(params.get("width", 864))
-        height = int(params.get("height", 480))
-        if width < 432 or height < 432 or width > 1280 or height > 1280 or width % 16 or height % 16:
-            raise ValueError("ابعاد ویدئو باید مضرب ۱۶ و در محدوده 432 تا 1280 باشند")
-        duration = int(params.get("duration_seconds", 5))
-        if duration < 1 or duration > 5:
-            raise ValueError("مدت Kandinsky Lite باید بین ۱ تا ۵ ثانیه باشد")
-        fps = float(params.get("fps", 24))
-        if fps not in (12.0, 15.0, 20.0, 24.0, 30.0):
-            raise ValueError("FPS مجاز: 12، 15، 20، 24 یا 30")
-
-        # Kandinsky's temporal VAE needs 1 + 4*k frames. This preserves the
-        # previously validated 121-frame / 5s / 24fps configuration.
-        num_frames = 1 + round((duration * fps) / 4.0) * 4
-        steps = int(params.get("steps", 10))
-        if steps < 1 or steps > 50:
-            raise ValueError("Steps باید بین 1 و 50 باشد؛ پیش‌فرض Lite Distilled برابر 10 است")
-        guidance = 1.0  # PiFlow distilled checkpoint requires CFG scale 1.0.
-
-        uploads = request.get("uploaded_files") or {}
-        image = None
-        if mode == "i2av":
-            image_path = uploads.get("start_image")
-            if not image_path or not Path(image_path).is_file():
-                raise ValueError("برای I2AV تصویر آغازین لازم است")
-            image = Image.open(image_path).convert("RGB")
-        elif uploads:
-            raise ValueError("T2AV به فایل ورودی نیاز ندارد")
-
-        seed = int(params.get("seed", -1))
-        generator = None
-        if seed >= 0:
-            generator = self.torch.Generator(device="cuda").manual_seed(seed)
-
-        output = Path(request["output_path"])
-        output.parent.mkdir(parents=True, exist_ok=True)
-
-        def callback_on_step_end(_pipe, step_index, _timestep, callback_kwargs):
-            emit(
-                "progress", job_id=job_id,
-                step=int(step_index) + 1, total_steps=steps,
-                progress=round((int(step_index) + 1) * 90 / steps, 1),
-                phase=f"تولید Kandinsky با Diffusers · گام {int(step_index)+1} از {steps}",
-            )
-            return callback_kwargs
-
-        call_parameters = inspect.signature(self.pipe.__call__).parameters
-        kwargs = {
-            "prompt": prompt,
-            "height": height,
-            "width": width,
-            "num_frames": num_frames,
-            "num_inference_steps": steps,
-            "guidance_scale": guidance,
-            "sample_audio": True,
-            # Keep Qwen expansion off by default. It caused the observed Triton
-            # cache and I2AV VRAM failures; I2AV never uses that extra vision pass.
-            "expand_prompts": bool(params.get("expand_prompts", False)) and mode == "t2av",
-        }
-        if "frame_rate" in call_parameters:
-            kwargs["frame_rate"] = fps
-        elif fps != 24.0:
-            raise ValueError("این نسخه Diffusers فقط FPS پیش‌فرض 24 را پشتیبانی می‌کند")
-        if "max_sequence_length" in call_parameters:
-            kwargs["max_sequence_length"] = int(params.get("max_sequence_length", 1024))
-        if "callback_on_step_end" not in call_parameters:
-            raise RuntimeError("نسخه Diffusers نصب‌شده callback پیشرفت مرحله‌ای Kandinsky را ارائه نمی‌کند")
-        kwargs["callback_on_step_end"] = callback_on_step_end
-        if image is not None:
-            kwargs["image"] = image
-        if generator is not None:
-            kwargs["generator"] = generator
-
-        emit("progress", job_id=job_id, step=0, total_steps=steps, progress=2,
-             phase="آماده‌سازی ورودی‌ها و انتقال مؤلفه‌های لازم به GPU1")
-        started = time.monotonic()
-        result = self.pipe(**kwargs)
-        self.torch.cuda.synchronize()
-        elapsed = round(time.monotonic() - started, 2)
-
-        frames = result.frames[0]
-        if len(frames) != num_frames:
-            raise RuntimeError(f"تعداد فریم غیرمنتظره است: {len(frames)} به‌جای {num_frames}")
-        audio_output = getattr(result, "audio", None)
-        if audio_output is None:
-            raise RuntimeError("مدل صدای همگام تولید نکرد")
-
-        try:
-            audio_count = len(audio_output)
-        except TypeError as exc:
-            raise RuntimeError(
-                "ساختار خروجی صوتی مدل قابل بررسی نیست"
-            ) from exc
-
-        if audio_count == 0 or audio_output[0] is None:
-            raise RuntimeError("مدل صدای همگام تولید نکرد")
-
-        audio = audio_output[0]
-        sample_rate = int(self.pipe.audio_sample_rate)
-        if sample_rate != 44100:
-            raise RuntimeError(f"نرخ نمونه‌برداری صوت غیرمنتظره است: {sample_rate}")
-
-        emit("progress", job_id=job_id, step=steps, total_steps=steps, progress=94,
-             phase="در حال رمزگذاری MP4 و صدای همگام")
-        encode_video(
-            frames, fps=fps, output_path=str(output),
-            audio=audio[None], audio_sample_rate=sample_rate,
-        )
-        if not output.is_file() or output.stat().st_size < 20000:
-            raise RuntimeError("فایل MP4 خروجی معتبر نیست")
-
-        import av
-        frame_count = 0
-        with av.open(str(output)) as container:
-            video_stream = next((s for s in container.streams if s.type == "video"), None)
-            audio_stream = next((s for s in container.streams if s.type == "audio"), None)
-            if video_stream is None or audio_stream is None:
-                raise RuntimeError("MP4 باید هم ترک تصویر و هم ترک صدا داشته باشد")
-            audio_rate = getattr(audio_stream, "rate", None) or getattr(audio_stream.codec_context, "sample_rate", None)
-            if int(audio_rate or 0) != 44100:
-                raise RuntimeError(f"نرخ صدای MP4 باید 44100Hz باشد؛ دریافت شد: {audio_rate}")
-            for _frame in container.decode(video=0):
-                frame_count += 1
-            video_width, video_height = video_stream.width, video_stream.height
-        if frame_count != num_frames:
-            raise RuntimeError(f"تعداد فریم MP4 نامعتبر است: {frame_count} به‌جای {num_frames}")
-
-        emit(
-            "video_metadata", job_id=job_id,
-            width=video_width, height=video_height, fps=fps,
-            duration_seconds=round(frame_count / fps, 3), frames=frame_count,
-            has_audio=True, audio_sample_rate=sample_rate, steps=steps,
-            guidance=guidance, seed=seed, generation_mode=mode,
-            backend="diffusers",
-            vram_allocated_gib=round(self.torch.cuda.memory_allocated(0) / 1024**3, 3),
-            vram_reserved_gib=round(self.torch.cuda.memory_reserved(0) / 1024**3, 3),
-            elapsed_seconds=elapsed,
-        )
-        emit("progress", job_id=job_id, step=steps, total_steps=steps, progress=99,
-             phase="فایل ویدئو و صدای خروجی اعتبارسنجی شد")
-        del result, frames, audio, image
-        gc.collect()
-        self.torch.cuda.empty_cache()
-        return str(output)
-
-    def generate_video_native(self, job_id: str, request: dict):
         """Generate with the official native Kandinsky API and all supported modes."""
         import math
         import av
@@ -768,7 +368,7 @@ class ModelWorker:
         # video inputs. Avoid misleading rewrites for A2V and V2A.
         # The official two-reference mode rewriter only receives the first image;
         # keep it disabled so it cannot invent a transition that contradicts the last frame.
-        expand_prompts = bool(params.get("expand_prompts", False)) and mode not in ("a2v", "v2a")
+        expand_prompts = bool(params.get("expand_prompts", True)) and mode not in ("a2v", "v2a")
         max_sequence_length = int(params.get("max_sequence_length", 1024))
         if max_sequence_length not in (512, 768, 1024):
             raise ValueError("حد طول متن باید 512، 768 یا 1024 باشد")
@@ -924,27 +524,17 @@ class ModelWorker:
         return str(output)
 
     def unload(self):
-        try:
-            self.model = None
-            self.processor = None
-            self.pipe = None
-            self.kandinsky_backend = None
-            self.kandinsky_native = False
-            gc.collect()
-            if self.torch is not None and self.torch.cuda.is_available():
-                try:
-                    self.torch.cuda.synchronize()
-                    self.torch.cuda.empty_cache()
-                except Exception:
-                    pass
-        finally:
+        self.model = None
+        self.processor = None
+        self.pipe = None
+        gc.collect()
+        if self.torch is not None and self.torch.cuda.is_available():
             try:
-                from attestation import unloaded_attestation
-                self.runtime_attestation = unloaded_attestation(os.getpid(), self.worker_instance_id, time.time())
-                emit("runtime_attestation", attestation=self.runtime_attestation)
-            finally:
-                self._release_gpu1_lifetime_lock()
-                emit("unloaded", message="مدل تخلیه شد و حافظه CUDA آزاد شد")
+                self.torch.cuda.synchronize()
+                self.torch.cuda.empty_cache()
+            except Exception:
+                pass
+        emit("unloaded", message="مدل تخلیه شد و حافظه CUDA آزاد شد")
 
 
 def main():
@@ -973,20 +563,8 @@ def main():
         if kind != "generate":
             continue
         job_id = command.get("job_id", "unknown")
-        heartbeat_stop = threading.Event()
-
-        def heartbeat():
-            while not heartbeat_stop.wait(2.0):
-                emit(
-                    "worker_heartbeat",
-                    job_id=job_id,
-                    heartbeat_at=datetime.now(timezone.utc).isoformat(),
-                )
-
-        heartbeat_thread = threading.Thread(target=heartbeat, daemon=True)
-        heartbeat_thread.start()
         try:
-            worker.generate(job_id, command.get("request") or {}, command.get("execution_target") or {})
+            worker.generate(job_id, command.get("request") or {})
         except KeyboardInterrupt:
             emit("job_cancelled", job_id=job_id)
             worker.unload()
@@ -1001,9 +579,6 @@ def main():
                     worker.torch.cuda.empty_cache()
             except Exception:
                 pass
-        finally:
-            heartbeat_stop.set()
-            heartbeat_thread.join(timeout=1)
     worker.unload()
     return 0
 
