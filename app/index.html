@@ -13,8 +13,8 @@
 <body>
 <div class="wrap">
   <header class="top">
-    <div class="brand"><div class="logo">AI</div><div><h1>استودیوی تولید تصویر و ویدئو</h1><p>AI Generation Studio · Panel build 1.3 · Native Kandinsky · GPU1</p></div></div>
-    <div class="top-right"><span class="chip online" id="connection">اتصال امن برقرار</span><span class="chip" id="apiServerVersion">API/server version loading</span><div class="modebar"><button class="modebtn active" id="modeImage" onclick="selectMode('image')">▧ تولید تصویر</button><button class="modebtn" id="modeVideo" onclick="selectMode('video')">▷ تولید ویدئو</button></div></div>
+    <div class="brand"><div class="logo">AI</div><div><h1>استودیوی تولید تصویر و ویدئو</h1><p>AI Generation Studio · Offline · GPU1</p></div></div>
+    <div class="top-right"><span class="chip online" id="connection">اتصال امن برقرار</span><div class="modebar"><button class="modebtn active" id="modeImage" onclick="selectMode('image')">▧ تولید تصویر</button><button class="modebtn" id="modeVideo" onclick="selectMode('video')">▷ تولید ویدئو</button></div></div>
   </header>
 
   <div class="card" style="margin-bottom:18px">
@@ -53,44 +53,24 @@
         </div>
 
         <div id="videoSettings" style="display:none">
-          <div class="field"><label>روش تولید ویدئو</label><select id="videoMode">
-            <option value="t2av">متن ← ویدئو + صدای تولیدی (T2AV)</option>
-            <option value="i2av">تصویر آغازین ← ویدئو + صدا (I2AV)</option>
-            <option value="first_last">تصویر آغازین + پایانی ← ویدئو (First/Last)</option>
-            <option value="a2v">فایل صوتی ← ویدئو (A2V)</option>
-            <option value="v2a">فایل ویدئو ← تولید/جایگزینی صدا (V2A)</option>
-          </select><div class="hint">T2AV، I2AV، First/Last، A2V و V2A بر اساس API بومی مدل. A2V صدای فایل ورودی را حفظ می‌کند؛ V2A فریم‌های ویدئوی ورودی را نگه می‌دارد و صدا می‌سازد.</div></div>
-
-          <div class="field" id="startImageField" style="display:none"><label>تصویر آغازین <span class="hint">First frame · PNG/JPG/WebP</span></label><div class="upload">تصویر شروع ویدئو را انتخاب کنید.<input type="file" id="startImage" accept="image/png,image/jpeg,image/webp"><div class="filelist" id="startImageName"></div></div></div>
-          <div class="field" id="endImageField" style="display:none"><label>تصویر پایانی <span class="hint">Last frame · برای هدایت پایان حرکت</span></label><div class="upload">تصویر پایان ویدئو را انتخاب کنید.<input type="file" id="endImage" accept="image/png,image/jpeg,image/webp"><div class="filelist" id="endImageName"></div></div></div>
-          <div class="field" id="visualCondField" style="display:none"><label>روش شرطی‌سازی تصویر مرجع</label><select id="visualCondScheme"><option value="pretrain">Preset مدل · Pretrain Conditioning</option><option value="i2v">I2V · تثبیت فریم آغازین در Latent</option><option value="tail_cond_first_frame">Tail Conditioning · تولید همه فریم‌ها با مرجع آغازین</option></select><div class="hint">این گزینه فقط برای I2AV تک‌تصویری است. در First/Last، مدل به‌صورت خودکار Tail Conditioning را برای دو مرجع فعال می‌کند.</div></div>
-          <div class="field" id="audioInputField" style="display:none"><label>فایل صوتی ورودی <span class="hint">WAV/MP3/M4A/FLAC/OGG · حداکثر 32MB</span></label><div class="upload">فایل صوتی مورد استفاده برای تولید ویدئو را انتخاب کنید.<input type="file" id="audioInput" accept="audio/wav,audio/mpeg,audio/mp4,audio/flac,audio/ogg,.wav,.mp3,.m4a,.flac,.ogg,.aac"><div class="filelist" id="audioInputName"></div></div></div>
-          <div class="field" id="videoInputField" style="display:none"><label>ویدئوی ورودی <span class="hint">MP4/MOV/MKV/WebM · حداکثر 64MB</span></label><div class="upload">ویدئویی را انتخاب کنید که می‌خواهید صدای آن ساخته شود.<input type="file" id="videoInput" accept="video/mp4,video/quicktime,video/x-matroska,video/webm,.mp4,.mov,.mkv,.webm"><div class="filelist" id="videoInputName"></div></div></div>
-
+          <div class="field"><label>نوع تولید</label><select id="videoMode"><option value="t2v">Text-to-Video · از متن</option><option value="i2v">Image-to-Video · با تصویر مرجع</option></select></div>
+          <div class="field" id="videoImageField" style="display:none"><label>تصویر مرجع <span class="hint">یک تصویر برای تعیین فریم شروع</span></label><div class="upload">تصویر آغازین ویدئو را انتخاب کنید.<input type="file" id="videoImage" accept="image/png,image/jpeg,image/webp"><div class="filelist" id="videoFileName"></div></div></div>
           <div class="row three">
-            <div class="field"><label>عرض و ارتفاع</label><select id="videoResolution"><option value="864x480">864 × 480 · پیش‌فرض آزموده‌شده</option><option value="1280x720">1280 × 720 · وضوح بالاتر · آزمایش‌نشده</option><option value="480x864">480 × 864 · عمودی</option><option value="720x1280">720 × 1280 · عمودی · آزمایش‌نشده</option></select></div>
-            <div class="field"><label>مدت ویدئو</label><select id="durationSeconds"><option value="5" selected>5 ثانیه · پیش‌فرض مدل</option><option value="4">4 ثانیه</option><option value="3">3 ثانیه</option><option value="2">2 ثانیه</option><option value="1">1 ثانیه</option></select></div>
-            <div class="field"><label>FPS خروجی</label><select id="fps"><option value="24" selected>24 · پیش‌فرض آزموده‌شده</option><option value="30">30 · پیشرفته</option><option value="20">20 · پیشرفته</option><option value="15">15 · پیشرفته</option><option value="12">12 · پیشرفته</option></select></div>
+            <div class="field"><label>عرض</label><select id="vidWidth"><option value="864">864</option><option value="480">480</option><option value="1280">1280 · آزمایشی</option><option value="720">720 · آزمایشی</option></select></div>
+            <div class="field"><label>ارتفاع</label><select id="vidHeight"><option value="480">480</option><option value="864">864</option><option value="720">720 · آزمایشی</option><option value="1280">1280 · آزمایشی</option></select></div>
+            <div class="field"><label>FPS</label><select id="fps"><option value="24">24 · استاندارد و تست‌شده</option><option value="30">30 · پیشرفته</option><option value="20">20 · پیشرفته</option><option value="15">15 · پیشرفته</option><option value="12">12 · پیشرفته</option></select></div>
           </div>
-          <div class="hint" id="frameEstimate" style="margin:-5px 0 12px">تعداد فریم بر اساس مدت و FPS محاسبه می‌شود.</div>
           <div class="row three">
-            <div class="field"><label>Sampling Steps</label><input class="input" type="number" id="vidSteps" value="10" min="1" max="50" step="1"><div class="hint">پیش‌فرض Distilled: 10 · بازه قابل انتخاب 1 تا 50؛ افزایش Steps همیشه به معنی کیفیت بهتر نیست و زمان را افزایش می‌دهد.</div></div>
-            <div class="field"><label>Guidance</label><input class="input" type="number" id="vidGuidance" value="1.0" disabled><div class="hint">در پیکربندی PiFlow این Checkpoint، Guidance/CFG استفاده نمی‌شود؛ مقدار 1.0 فقط شرط سازگاری Preset است و قفل می‌ماند.</div></div>
-            <div class="field"><label>Seed</label><input class="input" type="number" id="vidSeed" value="-1" min="-1" step="1"><div class="hint">-1 برای Seed تصادفی</div></div>
+            <div class="field"><label>مدت</label><input class="input" value="حدود ۵ ثانیه" disabled></div>
+            <div class="field"><label>Steps</label><input class="input" value="10 · ثابت Distilled" disabled></div>
+            <div class="field"><label>Guidance</label><input class="input" value="1.0 · ثابت Distilled" disabled></div>
           </div>
-
-          <div class="field" id="generatedAudioField"><label class="toggle"><input type="checkbox" id="generateAudio" checked disabled> ترک صوتی فعال</label><div class="hint">Checkpoint Lite Distilled با PiFlow به‌صورت مشترک ویدئو/صدا تولید می‌کند. در A2V ترک صوتی ورودی حفظ می‌شود؛ در حالت‌های دیگر صدا ساخته می‌شود.</div></div>
-          <div class="field" id="audioDescriptionField"><label>صدای پس‌زمینه، موسیقی و افکت‌ها <span class="hint">Audio Caption</span></label><textarea class="input" id="audioDescription" rows="3" placeholder="مثال: موسیقی ارکسترال آرام در پس‌زمینه، صدای باد ملایم و قدم‌ها روی سنگ؛ موسیقی ملایم‌تر از صدای اصلی باشد."></textarea><div class="hint">نوع موسیقی، سازها، گفتار محیطی و افکت‌ها را توصیف کنید. این بخش به‌عنوان توصیف صوت در قالب رسمی Kandinsky ارسال می‌شود.</div></div>
-          <div class="field" id="speechField"><label class="toggle"><input type="checkbox" id="speechEnabled"> گفتار مشخص و Lip Sync با متن</label><textarea class="input" id="speechText" rows="2" placeholder="جمله دقیق به زبان موردنظر؛ مثال: سلام، خوش آمدید!" disabled></textarea><div class="hint">کلمات با قالب رسمی &lt;S&gt;متن گفتار&lt;E&gt; ارسال می‌شوند. معنی‌دار بودن گفتار و دقت Lip Sync تابع خروجی مدل است و باید در خروجی واقعی ارزیابی شود.</div></div>
-
-          <details class="details"><summary>تنظیمات پیشرفته Kandinsky Native</summary><div style="padding-top:12px">
-            <div class="field"><label>Negative Prompt · غیرفعال در Lite Distilled PiFlow</label><textarea class="input" id="negativePrompt" rows="2" disabled>در مسیر PiFlow این Checkpoint از CFG و Negative Embedding استفاده نمی‌شود؛ این پارامتر اثر اجرایی ندارد.</textarea><div class="hint">برای جلوگیری از نمایش یک کنترل بی‌اثر، Negative Prompt در این پیکربندی قفل است.</div></div>
-            <label class="toggle"><input type="checkbox" id="expandPrompts"> گسترش هوشمند پرامپت با Qwen2.5 (اختیاری؛ پیش‌فرض خاموش برای پایداری حافظه)</label><div class="hint" id="expandPromptHint">در مسیر Diffusers برای I2AV، گسترش با Vision Encoder اضافی اجرا نمی‌شود تا از فشار اضافه VRAM جلوگیری شود. برای T2AV می‌توانید این گزینه را دستی فعال کنید.</div>
-            <div class="row"><div class="field"><label>حداکثر طول متن (Token)</label><select id="maxSequence"><option value="1024" selected>1024 · کیفیت/جزئیات بیشتر</option><option value="768">768 · متعادل</option><option value="512">512 · سریع‌تر</option></select></div><div class="field"><label>PiFlow Shift</label><input class="input" type="number" id="piflowShift" value="5.0" min="0.1" max="20" step="0.1"><div class="hint">پارامتر واقعی تغییر زمان‌بندی PiFlow · پیش‌فرض 5.0</div></div></div>
-            <div class="row two"><div class="field"><label>PiFlow Policy Substeps</label><input class="input" type="number" id="piflowSubsteps" value="128" min="1" max="512" step="1"></div><div class="field"><label>Final Step Size Scale</label><input class="input" type="number" id="finalStepScale" value="0.5" min="0.05" max="1" step="0.05"></div></div>
-            <div class="field"><label>PiFlow Epsilon</label><input class="input" type="number" id="piflowEps" value="0.000001" min="0.00000001" max="0.001" step="0.000001"><div class="hint">پیش‌فرض فنی 1e-6؛ تغییر آن برای کاربران حرفه‌ای است.</div></div>
-            <div class="mini" style="margin-top:10px">Engine: Native Kandinsky · BF16 · Native SDPA · Module CPU Offload · Cache: Off. در این Checkpoint Lite Distilled، PiFlow چندوجهی فعال است و Audio Latent را اجباری می‌کند؛ به همین دلیل تولید کاملاً بی‌صدا در این پیکربندی در دسترس نیست. Guidance/CFG در PiFlow اعمال نمی‌شود و مقدار سازگاری 1.0 قفل است. Duration، Steps، FPS، Seed و پارامترهای واقعی PiFlow قابل تنظیم‌اند. وضوح 1280×720 و FPSهای غیر از 24 هنوز روی این میزبان Benchmark نشده‌اند. Super Resolution برای Full HD نیازمند Checkpoint جداگانه است که فعلاً نصب نشده است.</div>
-          </div></details>
+          <div class="row">
+            <label class="toggle"><input type="checkbox" id="sampleAudio" checked> تولید صدا و هماهنگی صوت/تصویر</label>
+            <label class="toggle"><input type="checkbox" id="expandPrompts"> گسترش خودکار پرامپت (زمان بیشتر)</label>
+          </div>
+          <div class="field" style="margin-top:13px"><label class="toggle"><input type="checkbox" id="speechEnabled"> گفتار مشخص و Lip Sync با متن (آزمایشی)</label><textarea class="input" id="speechText" rows="2" placeholder="متن دقیق جمله‌ای که شخصیت باید بگوید؛ با زبان موردنظر بنویسید." disabled></textarea><div class="hint" style="margin-top:5px">در صورت فعال‌سازی، متن با قالب گفتار مستندشده در پروژه اصلی Kandinsky یعنی &lt;S&gt;متن گفتار&lt;E&gt; به پرامپت اضافه می‌شود. پشتیبانی معنایی این نشانه‌ها در مسیر Diffusers هنوز به‌طور مستقل اعتبارسنجی نشده است؛ نتیجه گفتار تضمین نمی‌شود. برای موسیقی یا صدای محیط، این گزینه را خاموش بگذارید.</div></div>
+          <details class="details"><summary>تنظیمات پیشرفته Kandinsky</summary><div style="padding-top:12px"><div class="field"><label>Negative Prompt</label><textarea class="input" id="negativePrompt" rows="2" placeholder="توصیف مواردی که نباید در خروجی باشند..."></textarea></div><div class="field"><label>Seed <span class="hint">-1 برای Seed تصادفی</span></label><input class="input" type="number" id="vidSeed" value="-1" min="-1"></div><div class="field"><label>Max Sequence Length</label><select id="maxSequence"><option value="1024">1024 · پیش‌فرض</option><option value="768">768</option><option value="512">512</option></select></div><div class="mini">مدل Lite Distilled با Native SDPA و CPU Offload اجرا می‌شود. Precision: BF16. تنظیم Steps و Guidance برای این Checkpoint عمداً ثابت نگه داشته شده‌اند.</div></div></details>
         </div>
 
         <div class="actions"><button class="btn primary" id="generateBtn" onclick="submitJob()">✦ شروع تولید</button><button class="btn ghost" onclick="loadSelectedModel()">بارگذاری مدل انتخاب‌شده</button><span class="mini" id="estimate">مدل پس از انتخاب/اولین درخواست بارگذاری و تا زمان تعویض حالت نگه داشته می‌شود.</span></div>
@@ -116,126 +96,36 @@
 </div>
 <script>
 let selectedMode='image', activeJob=null, historyRows=[], modeInitialized=false;
-let pendingJobSubmission=null;
 const $=id=>document.getElementById(id);
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
-async function refreshApiVersion(){try{const d=await api('/api/version');$('apiServerVersion').textContent=`API ${d.api_version} · server ${d.server_version}`;}catch(e){$('apiServerVersion').textContent='API/server version unavailable';}}
-async function api(url,body,extraHeaders={}){
-const options=body?{method:'POST',headers:{'Content-Type':'application/json',...extraHeaders},body:JSON.stringify(body)}:{};
-const controller=body?null:new AbortController();
-if(controller)options.signal=controller.signal;
-const timer=controller?setTimeout(()=>controller.abort(),15000):null;
-try{
-  const r=await fetch(url,options);
-  let data={};
-  try{data=await r.json()}catch{}
-  if(!r.ok)throw new Error(data.error||('HTTP '+r.status));
-  return data;
-}finally{if(timer!==null)clearTimeout(timer);}
-}
+async function api(url,body){const r=await fetch(url,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{});let data={};try{data=await r.json()}catch{}if(!r.ok)throw new Error(data.error||('HTTP '+r.status));return data;}
 function showError(id,msg){$(id).style.display='block';$(id).textContent=msg;}function clearError(id){$(id).style.display='none';$(id).textContent='';}
-function setModeUI(mode){selectedMode=mode;$('modeImage').classList.toggle('active',mode==='image');$('modeVideo').classList.toggle('active',mode==='video');$('imageSettings').style.display=mode==='image'?'block':'none';$('videoSettings').style.display=mode==='video'?'block':'none';$('formTitle').textContent=mode==='image'?'ساخت تصویر با HiDream O1':'ساخت ویدئو با Kandinsky 6';$('formSubtitle').textContent=mode==='image'?'حالت Full · کیفیت بالا · BF16 · 2048×2048':'Kandinsky 6 Native · پنج حالت ورودی و خروجی صوت/تصویر';$('engineBadge').textContent=mode==='image'?'HiDream O1 Full':'Kandinsky 6 Lite Distilled';}
+function setModeUI(mode){selectedMode=mode;$('modeImage').classList.toggle('active',mode==='image');$('modeVideo').classList.toggle('active',mode==='video');$('imageSettings').style.display=mode==='image'?'block':'none';$('videoSettings').style.display=mode==='video'?'block':'none';$('formTitle').textContent=mode==='image'?'ساخت تصویر با HiDream O1':'ساخت ویدئو با Kandinsky 6';$('formSubtitle').textContent=mode==='image'?'حالت Full · کیفیت بالا · BF16 · 2048×2048':'حالت Lite Distilled · ویدئوی ۵ ثانیه‌ای همراه صوت';$('engineBadge').textContent=mode==='image'?'HiDream O1 Full':'Kandinsky 6 Lite Distilled';}
 async function selectMode(mode){if(mode===selectedMode)return;const previous=selectedMode;setModeUI(mode);clearError('formError');try{await api('/api/mode',{mode});$('modelDetail').textContent='درخواست تعویض مدل ثبت شد؛ مدل قبلی پس از پایان کار تخلیه می‌شود.';}catch(e){setModeUI(previous);showError('formError',e.message)}}
 async function loadSelectedModel(){try{await api('/api/mode',{mode:selectedMode});$('modelDetail').textContent='درخواست بارگذاری مدل ثبت شد.';}catch(e){showError('formError',e.message)}}
-function updateVideoModeFields(){
- const m=$('videoMode').value;
- const showStart=['i2av','first_last'].includes(m);
- const showEnd=m==='first_last';
- const showAudioInput=m==='a2v';
- const showVideoInput=m==='v2a';
- $('startImageField').style.display=showStart?'block':'none';
- $('endImageField').style.display=showEnd?'block':'none';
- $('visualCondField').style.display=m==='i2av'?'block':'none';
- $('audioInputField').style.display=showAudioInput?'block':'none';
- $('videoInputField').style.display=showVideoInput?'block':'none';
- $('generatedAudioField').style.display='block';
- $('generateAudio').checked=true;
- $('generateAudio').disabled=true;
- $('audioDescriptionField').style.display=['t2av','i2av','first_last','v2a'].includes(m)?'block':'none';
- $('speechField').style.display=['t2av','i2av','first_last','v2a'].includes(m)?'block':'none';
- if(['a2v','v2a'].includes(m)){$('expandPrompts').checked=false;$('expandPrompts').disabled=true;}
- else {$('expandPrompts').disabled=false;if(m==='first_last')$('expandPrompts').checked=false;}
- $('expandPromptHint').style.display=m==='first_last'?'block':'none';
- if(m==='a2v'){$('speechEnabled').checked=false;$('speechText').value='';}
- $('speechText').disabled=(m==='a2v')||!$('speechEnabled').checked;
-}
-$('videoMode').addEventListener('change',updateVideoModeFields);
-function updateFrameEstimate(){const d=Number($('durationSeconds').value),fps=Number($('fps').value);const n=Math.ceil((d*fps)/4)*4+1;const actual=(n-1)/fps;const el=$('frameEstimate');if(el)el.textContent=`تعداد فریم مدل: ${n} · مدت واقعی تقریبی: ${actual.toFixed(2)} ثانیه · نرخ خروجی: ${fps} FPS`;}
-$('durationSeconds').addEventListener('change',updateFrameEstimate);$('fps').addEventListener('change',updateFrameEstimate);
+$('videoMode').addEventListener('change',()=>{$('videoImageField').style.display=$('videoMode').value==='i2v'?'block':'none'});
 $('speechEnabled').addEventListener('change',()=>{$('speechText').disabled=!$('speechEnabled').checked;if(!$('speechEnabled').checked)$('speechText').value='';});
+$('sampleAudio').addEventListener('change',()=>{if(!$('sampleAudio').checked){$('speechEnabled').checked=false;$('speechEnabled').dispatchEvent(new Event('change'));}});
 $('imageRefs').addEventListener('change',()=>{$('imageFiles').textContent=[...$('imageRefs').files].map(f=>f.name).join(' · ')});
-for(const [input,label] of [['startImage','startImageName'],['endImage','endImageName'],['audioInput','audioInputName'],['videoInput','videoInputName']])$(input).addEventListener('change',()=>{$(label).textContent=$(input).files[0]?.name||''});
-function readFile(file,role){return new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve({name:file.name,mime:file.type||'application/octet-stream',role,data:String(r.result).split(',')[1]});r.onerror=reject;r.readAsDataURL(file);});}
-async function submitJob(){
- clearError('formError');
- const prompt=$('prompt').value.trim();
- if(!prompt){showError('formError','ابتدا پرامپت را وارد کنید.');return;}
- if(selectedMode==='video' && $('speechEnabled').checked && !$('speechText').value.trim()){showError('formError','متن گفتار را وارد کنید یا گزینه گفتار را غیرفعال کنید.');return;}
-  const btn=$('generateBtn');btn.disabled=true;
- try{
-  let files=[];let params={};
-  if(selectedMode==='image'){
-   files=await Promise.all([...$('imageRefs').files].map(f=>readFile(f,'image_reference')));
-   if(files.length>6)throw new Error('حداکثر ۶ تصویر مرجع مجاز است.');
-   params={width:Number($('imgWidth').value),height:Number($('imgHeight').value),model_type:$('imgType').value,seed:Number($('imgSeed').value),guidance_scale:Number($('imgGuidance').value),shift:Number($('imgShift').value),keep_original_aspect:$('keepAspect').checked,noise_scale_start:Number($('noiseStart').value),noise_scale_end:Number($('noiseEnd').value),noise_clip_std:Number($('noiseClip').value),editing_scheduler:$('editingScheduler').value,layout_bboxes:$('layoutBoxes').value.trim()||null};
-  }else{
-   const generationMode=$('videoMode').value;
-   if(['i2av','first_last'].includes(generationMode)){
-    const first=$('startImage').files[0];if(!first)throw new Error('تصویر آغازین ویدئو را انتخاب کنید.');
-    files.push(await readFile(first,'start_image'));
-   }
-   if(generationMode==='first_last'){
-    const last=$('endImage').files[0];if(!last)throw new Error('تصویر پایانی ویدئو را هم انتخاب کنید.');
-    files.push(await readFile(last,'end_image'));
-   }
-   if(generationMode==='a2v'){
-    const audio=$('audioInput').files[0];if(!audio)throw new Error('فایل صوتی ورودی را انتخاب کنید.');
-    files.push(await readFile(audio,'audio_input'));
-   }
-   if(generationMode==='v2a'){
-    const video=$('videoInput').files[0];if(!video)throw new Error('فایل ویدئوی ورودی را انتخاب کنید.');
-    files.push(await readFile(video,'video_input'));
-   }
-   const [width,height]=$('videoResolution').value.split('x').map(Number);
-   params={generation_mode:generationMode,width,height,duration_seconds:Number($('durationSeconds').value),fps:Number($('fps').value),steps:Number($('vidSteps').value),guidance:1.0,generate_audio:true,visual_cond_scheme:generationMode==='i2av'?$('visualCondScheme').value:null,speech_enabled:$('speechEnabled').checked,speech_text:$('speechEnabled').checked?$('speechText').value.trim():'',audio_description:generationMode==='a2v'?'':$('audioDescription').value.trim(),expand_prompts:$('expandPrompts').checked,negative_prompt:'',piflow_shift:Number($('piflowShift').value),piflow_eps:Number($('piflowEps').value),final_step_size_scale:Number($('finalStepScale').value),num_policy_substeps:Number($('piflowSubsteps').value),max_sequence_length:Number($('maxSequence').value),seed:Number($('vidSeed').value)};
-  }
-  const requestBody={mode:selectedMode,prompt,params,files};
-  const requestFingerprint=JSON.stringify(requestBody);
-  if(!pendingJobSubmission||pendingJobSubmission.fingerprint!==requestFingerprint){
-   pendingJobSubmission={fingerprint:requestFingerprint,key:crypto.randomUUID()};
-  }
-  const r=await api('/api/jobs',requestBody,{'Idempotency-Key':pendingJobSubmission.key});
-  pendingJobSubmission=null;
-  $('progressTitle').textContent='درخواست به صف اضافه شد';$('progressPhase').textContent='شماره درخواست: '+r.job_id;await refreshJobs();poll();
- }catch(e){showError('formError',e.message)}finally{btn.disabled=false;}
-}
+$('videoImage').addEventListener('change',()=>{$('videoFileName').textContent=$('videoImage').files[0]?.name||''});
+function readFile(file){return new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve({name:file.name,mime:file.type||'application/octet-stream',data:String(r.result).split(',')[1]});r.onerror=reject;r.readAsDataURL(file);});}
+async function submitJob(){clearError('formError');const prompt=$('prompt').value.trim();if(!prompt){showError('formError','ابتدا پرامپت را وارد کنید.');return;}if(selectedMode==='video' && $('speechEnabled').checked && !$('speechText').value.trim()){showError('formError','متن گفتار را وارد کنید یا گزینه گفتار را غیرفعال کنید.');return;}const btn=$('generateBtn');btn.disabled=true;try{let files=[];if(selectedMode==='image'){files=await Promise.all([...$('imageRefs').files].map(readFile));if(files.length>6)throw new Error('حداکثر ۶ تصویر مرجع مجاز است.');}else if($('videoMode').value==='i2v'){if(!$('videoImage').files[0])throw new Error('برای Image-to-Video یک تصویر مرجع انتخاب کنید.');files=[await readFile($('videoImage').files[0])];}
+let params={};if(selectedMode==='image'){params={width:Number($('imgWidth').value),height:Number($('imgHeight').value),model_type:$('imgType').value,seed:Number($('imgSeed').value),guidance_scale:Number($('imgGuidance').value),shift:Number($('imgShift').value),keep_original_aspect:$('keepAspect').checked,noise_scale_start:Number($('noiseStart').value),noise_scale_end:Number($('noiseEnd').value),noise_clip_std:Number($('noiseClip').value),editing_scheduler:$('editingScheduler').value,layout_bboxes:$('layoutBoxes').value.trim()||null};}else{params={width:Number($('vidWidth').value),height:Number($('vidHeight').value),frame_rate:Number($('fps').value),sample_audio:$('sampleAudio').checked,speech_enabled:$('speechEnabled').checked,expand_prompts:$('expandPrompts').checked,speech_text:$('speechEnabled').checked?$('speechText').value.trim():'',negative_prompt:$('negativePrompt').value.trim(),seed:Number($('vidSeed').value),max_sequence_length:Number($('maxSequence').value)};}
+const r=await api('/api/jobs',{mode:selectedMode,prompt,params,files});$('progressTitle').textContent='درخواست به صف اضافه شد';$('progressPhase').textContent='شماره درخواست: '+r.job_id;await refreshJobs();poll();}catch(e){showError('formError',e.message)}finally{btn.disabled=false;}}
 async function cancelActive(){if(!activeJob)return;try{await api('/api/jobs/'+activeJob.id+'/cancel',{});$('cancelBtn').disabled=true;}catch(e){showError('globalError',e.message)}}
 function fmtMiB(n){if(n==null)return'—';return n>=1024?(n/1024).toFixed(1)+' GiB':n+' MiB';}
 function gpuCard(gpu,prefix){if(!gpu||gpu.error){$(prefix+'mem').textContent='N/A';return;}const used=gpu.memory_used_mib,total=gpu.memory_total_mib,pct=total?used*100/total:0;$(prefix+'mem').textContent=fmtMiB(used)+' / '+fmtMiB(total);$(prefix+'util').textContent=(gpu.utilization_pct??'—')+'%';$(prefix+'temp').textContent=(gpu.temperature_c??'—')+'°C';$(prefix+'power').textContent=(gpu.power_w==null?'—':gpu.power_w+' W');$(prefix+'membar').style.width=Math.min(100,pct)+'%';}
 function modelLabel(s){return ({unloaded:'تخلیه',loading:'در حال بارگذاری',ready:'آماده',switching:'در حال تعویض',error:'خطا'})[s]||s;}
 function jobBadge(s){return ({queued:'در صف',loading:'بارگذاری مدل',running:'در حال تولید',completed:'تکمیل',failed:'ناموفق',cancelled:'لغو',interrupted:'متوقف‌شده'})[s]||s;}
-// STUDIO_POLL_GUARD_V1: prevent overlapping status requests.
-let pollInFlight=false;
-async function poll(){
-  if(pollInFlight)return;
-  pollInFlight=true;
-  try{await pollImpl();}finally{pollInFlight=false;}
-}
-async function pollImpl(){try{const d=await api('/api/status');if(!modeInitialized){setModeUI(d.selected_mode||'image');modeInitialized=true;}$('connection').textContent='اتصال امن · زنده';$('connection').classList.add('online');gpuCard(d.gpus?.find(g=>g.index===0),'gpu0');gpuCard(d.gpus?.find(g=>g.index===1),'gpu1');if(d.ram?.total_mib){$('ramText').textContent='RAM در دسترس: '+fmtMiB(d.ram.available_mib)+' از '+fmtMiB(d.ram.total_mib);}
+async function poll(){try{const d=await api('/api/status');if(!modeInitialized){setModeUI(d.selected_mode||'image');modeInitialized=true;}$('connection').textContent='اتصال امن · زنده';$('connection').classList.add('online');gpuCard(d.gpus?.find(g=>g.index===0),'gpu0');gpuCard(d.gpus?.find(g=>g.index===1),'gpu1');if(d.ram?.total_mib){$('ramText').textContent='RAM در دسترس: '+fmtMiB(d.ram.available_mib)+' از '+fmtMiB(d.ram.total_mib);}
 $('modelDot').className='dot '+(d.model_state==='ready'?'ready':d.model_state==='loading'||d.model_state==='switching'?'loading':d.model_state==='error'?'error':'');$('modelState').textContent=modelLabel(d.model_state);$('modelName').textContent=d.loaded_mode==='image'?'HiDream O1':d.loaded_mode==='video'?'Kandinsky 6':'بدون مدل فعال';$('modelDetail').textContent=d.model_detail||'';if(d.last_error){showError('globalError',d.last_error.slice(-1800));}else clearError('globalError');$('imageModelBadge').textContent=d.loaded_mode==='image'?modelLabel(d.model_state):'تخلیه';$('videoModelBadge').textContent=d.loaded_mode==='video'?modelLabel(d.model_state):'تخلیه';$('queueCount').textContent=(d.queued_count||0)+' در صف';activeJob=d.active_job;
 if(activeJob){$('progressTitle').textContent=activeJob.mode==='image'?'تولید تصویر · HiDream O1':'تولید ویدئو · Kandinsky 6';$('progressPct').textContent=Math.round(activeJob.progress||0)+'%';$('progressFill').style.width=Math.max(0,Math.min(100,activeJob.progress||0))+'%';$('progressPhase').textContent=activeJob.phase||'';$('progressStep').textContent=activeJob.step&&activeJob.total_steps?'گام '+activeJob.step+' / '+activeJob.total_steps:'';$('jobStatusBadge').textContent=jobBadge(activeJob.status);$('activeActions').style.display=['queued','loading','running'].includes(activeJob.status)?'flex':'none';$('cancelBtn').disabled=false;}else{$('activeActions').style.display='none';}
 renderQueue(d);if(!historyRows.length||Date.now()-lastHistory>5000)refreshJobs();}catch(e){$('connection').textContent='عدم دسترسی به سرور';$('connection').classList.remove('online');} }
 function renderQueue(d){const el=$('queueList');const rows=(historyRows||[]).filter(j=>['queued','loading','running'].includes(j.status));if(!rows.length){el.innerHTML='<div class="empty">درخواستی در صف نیست.</div>';return;}el.innerHTML=rows.map(j=>`<div class="job"><div><div class="jobtitle">${esc(j.prompt||'درخواست تولید')}</div><div class="sub">${j.mode==='image'?'HiDream':'Kandinsky'} · ${esc(j.id)}</div></div><span class="badge">${jobBadge(j.status)}</span></div>`).join('');}
 let lastHistory=0;
-let jobsRefreshInFlight=false;
-async function refreshJobs(){
-  if(jobsRefreshInFlight)return;
-  jobsRefreshInFlight=true;
-  try{await refreshJobsImpl();}finally{jobsRefreshInFlight=false;}
-}
-async function refreshJobsImpl(){try{const d=await api('/api/jobs');historyRows=d.jobs||[];lastHistory=Date.now();renderHistory();}catch(e){}}
+async function refreshJobs(){try{const d=await api('/api/jobs');historyRows=d.jobs||[];lastHistory=Date.now();renderHistory();}catch(e){}}
 function renderHistory(){const el=$('history');if(!historyRows.length){el.innerHTML='<div class="empty">هنوز خروجی‌ای ثبت نشده است.</div>';return;}el.innerHTML=historyRows.slice(0,12).map(j=>{const url=j.download_url?j.download_url+'?v='+encodeURIComponent(j.completed_at||''):'';let media='';if(j.status==='completed'&&url){media=j.mode==='image'?`<img src="${url}" loading="lazy">`:`<video src="${url}" controls preload="none"></video>`;}else media=`<div class="empty">${jobBadge(j.status)} ${j.error?'<br>'+esc(j.error.slice(0,180)):''}</div>`;return `<div class="result"><div class="result-media">${media}</div><div class="result-body"><p>${esc(j.prompt||'')}</p><div class="result-foot"><span>${j.mode==='image'?'HiDream':'Kandinsky'} · ${esc((j.created_at||'').replace('T',' ').slice(0,16))}</span>${j.status==='completed'?`<a class="badge ok" href="${url}" download>دریافت فایل</a>`:`<span class="badge">${jobBadge(j.status)}</span>`}</div></div></div>`;}).join('');}
-setModeUI('image');updateVideoModeFields();updateFrameEstimate();refreshApiVersion();poll();setInterval(poll,2000);setInterval(refreshJobs,7000);
+setModeUI('image');poll();setInterval(poll,2000);setInterval(refreshJobs,7000);
 </script>
 </body>
 </html>
