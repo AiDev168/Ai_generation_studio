@@ -13,8 +13,8 @@
 <body>
 <div class="wrap">
   <header class="top">
-    <div class="brand"><div class="logo">AI</div><div><h1>استودیوی تولید تصویر و ویدئو</h1><p>AI Generation Studio · Panel build 1.3 · Native Kandinsky · GPU1</p></div></div>
-    <div class="top-right"><span class="chip online" id="connection">اتصال امن برقرار</span><span class="chip" id="apiServerVersion">API/server version loading</span><div class="modebar"><button class="modebtn active" id="modeImage" onclick="selectMode('image')">▧ تولید تصویر</button><button class="modebtn" id="modeVideo" onclick="selectMode('video')">▷ تولید ویدئو</button></div></div>
+    <div class="brand"><div class="logo">AI</div><div><h1>استودیوی تولید تصویر و ویدئو</h1><p>AI Generation Studio v1.1 · Native Kandinsky · GPU1</p></div></div>
+    <div class="top-right"><span class="chip online" id="connection">اتصال امن برقرار</span><div class="modebar"><button class="modebtn active" id="modeImage" onclick="selectMode('image')">▧ تولید تصویر</button><button class="modebtn" id="modeVideo" onclick="selectMode('video')">▷ تولید ویدئو</button></div></div>
   </header>
 
   <div class="card" style="margin-bottom:18px">
@@ -85,7 +85,7 @@
 
           <details class="details"><summary>تنظیمات پیشرفته Kandinsky Native</summary><div style="padding-top:12px">
             <div class="field"><label>Negative Prompt · غیرفعال در Lite Distilled PiFlow</label><textarea class="input" id="negativePrompt" rows="2" disabled>در مسیر PiFlow این Checkpoint از CFG و Negative Embedding استفاده نمی‌شود؛ این پارامتر اثر اجرایی ندارد.</textarea><div class="hint">برای جلوگیری از نمایش یک کنترل بی‌اثر، Negative Prompt در این پیکربندی قفل است.</div></div>
-            <label class="toggle"><input type="checkbox" id="expandPrompts"> گسترش هوشمند پرامپت با Qwen2.5 (اختیاری؛ پیش‌فرض خاموش برای پایداری حافظه)</label><div class="hint" id="expandPromptHint">در مسیر Diffusers برای I2AV، گسترش با Vision Encoder اضافی اجرا نمی‌شود تا از فشار اضافه VRAM جلوگیری شود. برای T2AV می‌توانید این گزینه را دستی فعال کنید.</div>
+            <label class="toggle"><input type="checkbox" id="expandPrompts" checked> گسترش هوشمند پرامپت با Qwen2.5 (کیفیت‌محور؛ زمان بیشتری مصرف می‌کند)</label><div class="hint" id="expandPromptHint">در First/Last بازنویس فقط تصویر اول را می‌بیند؛ برای توصیف دقیق حرکت تا تصویر پایانی، حالت پیش‌فرض خاموش است.</div>
             <div class="row"><div class="field"><label>حداکثر طول متن (Token)</label><select id="maxSequence"><option value="1024" selected>1024 · کیفیت/جزئیات بیشتر</option><option value="768">768 · متعادل</option><option value="512">512 · سریع‌تر</option></select></div><div class="field"><label>PiFlow Shift</label><input class="input" type="number" id="piflowShift" value="5.0" min="0.1" max="20" step="0.1"><div class="hint">پارامتر واقعی تغییر زمان‌بندی PiFlow · پیش‌فرض 5.0</div></div></div>
             <div class="row two"><div class="field"><label>PiFlow Policy Substeps</label><input class="input" type="number" id="piflowSubsteps" value="128" min="1" max="512" step="1"></div><div class="field"><label>Final Step Size Scale</label><input class="input" type="number" id="finalStepScale" value="0.5" min="0.05" max="1" step="0.05"></div></div>
             <div class="field"><label>PiFlow Epsilon</label><input class="input" type="number" id="piflowEps" value="0.000001" min="0.00000001" max="0.001" step="0.000001"><div class="hint">پیش‌فرض فنی 1e-6؛ تغییر آن برای کاربران حرفه‌ای است.</div></div>
@@ -116,23 +116,9 @@
 </div>
 <script>
 let selectedMode='image', activeJob=null, historyRows=[], modeInitialized=false;
-let pendingJobSubmission=null;
 const $=id=>document.getElementById(id);
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
-async function refreshApiVersion(){try{const d=await api('/api/version');$('apiServerVersion').textContent=`API ${d.api_version} · server ${d.server_version}`;}catch(e){$('apiServerVersion').textContent='API/server version unavailable';}}
-async function api(url,body,extraHeaders={}){
-const options=body?{method:'POST',headers:{'Content-Type':'application/json',...extraHeaders},body:JSON.stringify(body)}:{};
-const controller=body?null:new AbortController();
-if(controller)options.signal=controller.signal;
-const timer=controller?setTimeout(()=>controller.abort(),15000):null;
-try{
-  const r=await fetch(url,options);
-  let data={};
-  try{data=await r.json()}catch{}
-  if(!r.ok)throw new Error(data.error||('HTTP '+r.status));
-  return data;
-}finally{if(timer!==null)clearTimeout(timer);}
-}
+async function api(url,body){const r=await fetch(url,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{});let data={};try{data=await r.json()}catch{}if(!r.ok)throw new Error(data.error||('HTTP '+r.status));return data;}
 function showError(id,msg){$(id).style.display='block';$(id).textContent=msg;}function clearError(id){$(id).style.display='none';$(id).textContent='';}
 function setModeUI(mode){selectedMode=mode;$('modeImage').classList.toggle('active',mode==='image');$('modeVideo').classList.toggle('active',mode==='video');$('imageSettings').style.display=mode==='image'?'block':'none';$('videoSettings').style.display=mode==='video'?'block':'none';$('formTitle').textContent=mode==='image'?'ساخت تصویر با HiDream O1':'ساخت ویدئو با Kandinsky 6';$('formSubtitle').textContent=mode==='image'?'حالت Full · کیفیت بالا · BF16 · 2048×2048':'Kandinsky 6 Native · پنج حالت ورودی و خروجی صوت/تصویر';$('engineBadge').textContent=mode==='image'?'HiDream O1 Full':'Kandinsky 6 Lite Distilled';}
 async function selectMode(mode){if(mode===selectedMode)return;const previous=selectedMode;setModeUI(mode);clearError('formError');try{await api('/api/mode',{mode});$('modelDetail').textContent='درخواست تعویض مدل ثبت شد؛ مدل قبلی پس از پایان کار تخلیه می‌شود.';}catch(e){setModeUI(previous);showError('formError',e.message)}}
@@ -199,13 +185,7 @@ async function submitJob(){
    const [width,height]=$('videoResolution').value.split('x').map(Number);
    params={generation_mode:generationMode,width,height,duration_seconds:Number($('durationSeconds').value),fps:Number($('fps').value),steps:Number($('vidSteps').value),guidance:1.0,generate_audio:true,visual_cond_scheme:generationMode==='i2av'?$('visualCondScheme').value:null,speech_enabled:$('speechEnabled').checked,speech_text:$('speechEnabled').checked?$('speechText').value.trim():'',audio_description:generationMode==='a2v'?'':$('audioDescription').value.trim(),expand_prompts:$('expandPrompts').checked,negative_prompt:'',piflow_shift:Number($('piflowShift').value),piflow_eps:Number($('piflowEps').value),final_step_size_scale:Number($('finalStepScale').value),num_policy_substeps:Number($('piflowSubsteps').value),max_sequence_length:Number($('maxSequence').value),seed:Number($('vidSeed').value)};
   }
-  const requestBody={mode:selectedMode,prompt,params,files};
-  const requestFingerprint=JSON.stringify(requestBody);
-  if(!pendingJobSubmission||pendingJobSubmission.fingerprint!==requestFingerprint){
-   pendingJobSubmission={fingerprint:requestFingerprint,key:crypto.randomUUID()};
-  }
-  const r=await api('/api/jobs',requestBody,{'Idempotency-Key':pendingJobSubmission.key});
-  pendingJobSubmission=null;
+  const r=await api('/api/jobs',{mode:selectedMode,prompt,params,files});
   $('progressTitle').textContent='درخواست به صف اضافه شد';$('progressPhase').textContent='شماره درخواست: '+r.job_id;await refreshJobs();poll();
  }catch(e){showError('formError',e.message)}finally{btn.disabled=false;}
 }
@@ -214,28 +194,15 @@ function fmtMiB(n){if(n==null)return'—';return n>=1024?(n/1024).toFixed(1)+' G
 function gpuCard(gpu,prefix){if(!gpu||gpu.error){$(prefix+'mem').textContent='N/A';return;}const used=gpu.memory_used_mib,total=gpu.memory_total_mib,pct=total?used*100/total:0;$(prefix+'mem').textContent=fmtMiB(used)+' / '+fmtMiB(total);$(prefix+'util').textContent=(gpu.utilization_pct??'—')+'%';$(prefix+'temp').textContent=(gpu.temperature_c??'—')+'°C';$(prefix+'power').textContent=(gpu.power_w==null?'—':gpu.power_w+' W');$(prefix+'membar').style.width=Math.min(100,pct)+'%';}
 function modelLabel(s){return ({unloaded:'تخلیه',loading:'در حال بارگذاری',ready:'آماده',switching:'در حال تعویض',error:'خطا'})[s]||s;}
 function jobBadge(s){return ({queued:'در صف',loading:'بارگذاری مدل',running:'در حال تولید',completed:'تکمیل',failed:'ناموفق',cancelled:'لغو',interrupted:'متوقف‌شده'})[s]||s;}
-// STUDIO_POLL_GUARD_V1: prevent overlapping status requests.
-let pollInFlight=false;
-async function poll(){
-  if(pollInFlight)return;
-  pollInFlight=true;
-  try{await pollImpl();}finally{pollInFlight=false;}
-}
-async function pollImpl(){try{const d=await api('/api/status');if(!modeInitialized){setModeUI(d.selected_mode||'image');modeInitialized=true;}$('connection').textContent='اتصال امن · زنده';$('connection').classList.add('online');gpuCard(d.gpus?.find(g=>g.index===0),'gpu0');gpuCard(d.gpus?.find(g=>g.index===1),'gpu1');if(d.ram?.total_mib){$('ramText').textContent='RAM در دسترس: '+fmtMiB(d.ram.available_mib)+' از '+fmtMiB(d.ram.total_mib);}
+async function poll(){try{const d=await api('/api/status');if(!modeInitialized){setModeUI(d.selected_mode||'image');modeInitialized=true;}$('connection').textContent='اتصال امن · زنده';$('connection').classList.add('online');gpuCard(d.gpus?.find(g=>g.index===0),'gpu0');gpuCard(d.gpus?.find(g=>g.index===1),'gpu1');if(d.ram?.total_mib){$('ramText').textContent='RAM در دسترس: '+fmtMiB(d.ram.available_mib)+' از '+fmtMiB(d.ram.total_mib);}
 $('modelDot').className='dot '+(d.model_state==='ready'?'ready':d.model_state==='loading'||d.model_state==='switching'?'loading':d.model_state==='error'?'error':'');$('modelState').textContent=modelLabel(d.model_state);$('modelName').textContent=d.loaded_mode==='image'?'HiDream O1':d.loaded_mode==='video'?'Kandinsky 6':'بدون مدل فعال';$('modelDetail').textContent=d.model_detail||'';if(d.last_error){showError('globalError',d.last_error.slice(-1800));}else clearError('globalError');$('imageModelBadge').textContent=d.loaded_mode==='image'?modelLabel(d.model_state):'تخلیه';$('videoModelBadge').textContent=d.loaded_mode==='video'?modelLabel(d.model_state):'تخلیه';$('queueCount').textContent=(d.queued_count||0)+' در صف';activeJob=d.active_job;
 if(activeJob){$('progressTitle').textContent=activeJob.mode==='image'?'تولید تصویر · HiDream O1':'تولید ویدئو · Kandinsky 6';$('progressPct').textContent=Math.round(activeJob.progress||0)+'%';$('progressFill').style.width=Math.max(0,Math.min(100,activeJob.progress||0))+'%';$('progressPhase').textContent=activeJob.phase||'';$('progressStep').textContent=activeJob.step&&activeJob.total_steps?'گام '+activeJob.step+' / '+activeJob.total_steps:'';$('jobStatusBadge').textContent=jobBadge(activeJob.status);$('activeActions').style.display=['queued','loading','running'].includes(activeJob.status)?'flex':'none';$('cancelBtn').disabled=false;}else{$('activeActions').style.display='none';}
 renderQueue(d);if(!historyRows.length||Date.now()-lastHistory>5000)refreshJobs();}catch(e){$('connection').textContent='عدم دسترسی به سرور';$('connection').classList.remove('online');} }
 function renderQueue(d){const el=$('queueList');const rows=(historyRows||[]).filter(j=>['queued','loading','running'].includes(j.status));if(!rows.length){el.innerHTML='<div class="empty">درخواستی در صف نیست.</div>';return;}el.innerHTML=rows.map(j=>`<div class="job"><div><div class="jobtitle">${esc(j.prompt||'درخواست تولید')}</div><div class="sub">${j.mode==='image'?'HiDream':'Kandinsky'} · ${esc(j.id)}</div></div><span class="badge">${jobBadge(j.status)}</span></div>`).join('');}
 let lastHistory=0;
-let jobsRefreshInFlight=false;
-async function refreshJobs(){
-  if(jobsRefreshInFlight)return;
-  jobsRefreshInFlight=true;
-  try{await refreshJobsImpl();}finally{jobsRefreshInFlight=false;}
-}
-async function refreshJobsImpl(){try{const d=await api('/api/jobs');historyRows=d.jobs||[];lastHistory=Date.now();renderHistory();}catch(e){}}
+async function refreshJobs(){try{const d=await api('/api/jobs');historyRows=d.jobs||[];lastHistory=Date.now();renderHistory();}catch(e){}}
 function renderHistory(){const el=$('history');if(!historyRows.length){el.innerHTML='<div class="empty">هنوز خروجی‌ای ثبت نشده است.</div>';return;}el.innerHTML=historyRows.slice(0,12).map(j=>{const url=j.download_url?j.download_url+'?v='+encodeURIComponent(j.completed_at||''):'';let media='';if(j.status==='completed'&&url){media=j.mode==='image'?`<img src="${url}" loading="lazy">`:`<video src="${url}" controls preload="none"></video>`;}else media=`<div class="empty">${jobBadge(j.status)} ${j.error?'<br>'+esc(j.error.slice(0,180)):''}</div>`;return `<div class="result"><div class="result-media">${media}</div><div class="result-body"><p>${esc(j.prompt||'')}</p><div class="result-foot"><span>${j.mode==='image'?'HiDream':'Kandinsky'} · ${esc((j.created_at||'').replace('T',' ').slice(0,16))}</span>${j.status==='completed'?`<a class="badge ok" href="${url}" download>دریافت فایل</a>`:`<span class="badge">${jobBadge(j.status)}</span>`}</div></div></div>`;}).join('');}
-setModeUI('image');updateVideoModeFields();updateFrameEstimate();refreshApiVersion();poll();setInterval(poll,2000);setInterval(refreshJobs,7000);
+setModeUI('image');updateVideoModeFields();updateFrameEstimate();poll();setInterval(poll,2000);setInterval(refreshJobs,7000);
 </script>
 </body>
 </html>

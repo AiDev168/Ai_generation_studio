@@ -6,7 +6,6 @@ import base64
 import csv
 import hashlib
 import hmac
-import ipaddress
 import json
 import mimetypes
 import os
@@ -41,36 +40,8 @@ GPU1_UUID = "GPU-fb67943c-2af5-b05d-2781-ddb5cf4ab5d0"
 GPU0_UUID = "GPU-ebe0b8bf-6cc8-81f6-3354-1a47bdf295e7"
 MAX_BODY = 100 * 1024 * 1024
 MAX_FILE = 64 * 1024 * 1024
-API_VERSION = "1.5"
-SERVER_VERSION = "1.5"
-PINNED_TARGETS = {
-    "image": {"engine": "hidream", "model_id": "HiDream-O1-Image", "revision": "0b0901d99f200389e138c61946af1185f5f49a13", "backend": "hidream", "operations": {"text_to_image", "image_edit"}},
-    "video": {"engine": "kandinsky", "model_id": "Kandinsky-6.0-Lite-distill-5s-Diffusers", "revision": "4c487e8b4aeeb9059e5a77905aa2ddb59ec28f81", "operations": {"t2av", "i2av", "first_last", "a2v", "v2a"}},
-}
 
-
-def validate_execution_target(target: dict, mode: str) -> dict:
-    if not isinstance(target, dict):
-        raise ValueError("execution_target باید یک شیء باشد")
-    required = {"engine", "model_id", "revision", "operation_id", "backend"}
-    if set(target) != required or any(not isinstance(target.get(k), str) or not target[k] for k in required):
-        raise ValueError("execution_target باید engine, model_id, revision, operation_id و backend مشخص کند")
-    pinned = PINNED_TARGETS.get(mode)
-    if not pinned or any(target[k] != pinned[k] for k in ("engine", "model_id", "revision")):
-        raise ValueError("هدف اجرا با Runtime پین‌شده سازگار نیست")
-    if target["operation_id"] not in pinned["operations"]:
-        raise ValueError("operation_id پشتیبانی نمی‌شود")
-    backend = ("diffusers" if target["operation_id"] in ("t2av", "i2av") else "native") if mode == "video" else "hidream"
-    if target["backend"] != backend:
-        raise ValueError("execution backend با operation پین‌شده سازگار نیست")
-    return dict(target)
-
-
-def identity_verification(expected: dict, actual: dict | None) -> bool:
-    fields = ("engine", "model_id", "revision", "operation_id", "backend")
-    return bool(actual) and all(isinstance(actual.get(k), str) and actual[k] == expected.get(k) for k in fields)
-
-for p in (UPLOADS, LOGS, DB_PATH.parent, BASE / "studio_panel/data/triton-cache", *OUTPUTS.values()):
+for p in (UPLOADS, LOGS, DB_PATH.parent, *OUTPUTS.values()):
     p.mkdir(parents=True, exist_ok=True)
 
 
@@ -94,60 +65,26 @@ def check_password(raw: str, encoded: str) -> bool:
 
 
 def gpu_snapshot() -> list[dict]:
-    """Return independent GPU telemetry; unsupported NVIDIA fields stay unknown."""
-
-    def optional_number(raw: str, integer: bool = False):
-        token = raw.strip()
-        if token.upper() in {
-            "", "N/A", "[N/A]", "NOT SUPPORTED", "[NOT SUPPORTED]"
-        }:
-            return None
-        try:
-            number = float(token)
-        except (TypeError, ValueError, OverflowError):
-            return None
-        if number != number or number in (float("inf"), float("-inf")):
-            return None
-        return int(number) if integer else number
-
     cmd = [
         "/usr/bin/nvidia-smi",
         "--query-gpu=index,name,pci.bus_id,uuid,memory.used,memory.total,utilization.gpu,temperature.gpu,power.draw",
         "--format=csv,noheader,nounits",
     ]
     try:
-        result = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=3, check=True
-        )
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=3, check=True)
         rows = []
         for row in csv.reader(result.stdout.splitlines(), skipinitialspace=True):
             if len(row) < 9:
                 continue
-
-            index = optional_number(row[0], integer=True)
-            if index is None:
-                continue
-
-            memory_used = optional_number(row[4], integer=True)
-            memory_total = optional_number(row[5], integer=True)
-            utilization = optional_number(row[6], integer=True)
-            temperature = optional_number(row[7], integer=True)
-            power = optional_number(row[8])
-
             rows.append({
-                "index": index,
-                "name": row[1].strip(),
-                "pci_bus": row[2].strip(),
-                "uuid": row[3].strip(),
-                "memory_used_mib": memory_used,
-                "memory_total_mib": memory_total,
-                "utilization_pct": utilization,
-                "temperature_c": temperature,
-                "power_w": round(power, 1) if power is not None else None,
+                "index": int(row[0]), "name": row[1], "pci_bus": row[2], "uuid": row[3],
+                "memory_used_mib": int(float(row[4])), "memory_total_mib": int(float(row[5])),
+                "utilization_pct": int(float(row[6])), "temperature_c": int(float(row[7])),
+                "power_w": round(float(row[8]), 1) if row[8].strip() not in ("[Not Supported]", "N/A") else None,
             })
         return rows
     except Exception as exc:
-        return [{"error": type(exc).__name__}]
+        return [{"error": str(exc)}]
 
 
 def ram_snapshot() -> dict:
@@ -174,10 +111,6 @@ class MaintenanceModeError(RuntimeError):
     """The Studio API is temporarily read-only during a safe maintenance window."""
 
 
-class IdempotencyConflict(ValueError):
-    """An idempotency key was already used for a different request."""
-
-
 class Database:
     def __init__(self):
         self.lock = threading.Lock()
@@ -187,20 +120,10 @@ class Database:
                 progress REAL NOT NULL DEFAULT 0, phase TEXT NOT NULL DEFAULT '',
                 prompt TEXT NOT NULL DEFAULT '', params TEXT NOT NULL DEFAULT '{}',
                 output_path TEXT, error TEXT, created_at TEXT NOT NULL,
-                started_at TEXT, completed_at TEXT, elapsed_seconds REAL,
-                execution_target TEXT, runtime_identity TEXT, identity_verified INTEGER,
-                idempotency_key TEXT, request_hash TEXT, request_json TEXT,
-                execution_receipt TEXT
+                started_at TEXT, completed_at TEXT, elapsed_seconds REAL
             )""")
-            columns = {row[1] for row in db.execute("PRAGMA table_info(jobs)")}
-            for name, kind in (("execution_target", "TEXT"), ("runtime_identity", "TEXT"), ("identity_verified", "INTEGER"), ("idempotency_key", "TEXT"), ("request_hash", "TEXT"), ("request_json", "TEXT"), ("execution_receipt", "TEXT")):
-                if name not in columns:
-                    db.execute(f"ALTER TABLE jobs ADD COLUMN {name} {kind}")
             db.execute("CREATE INDEX IF NOT EXISTS idx_jobs_created ON jobs(created_at DESC)")
-            db.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_idempotency_key ON jobs(idempotency_key) WHERE idempotency_key IS NOT NULL")
-            # A queued row with its durable request can be re-enqueued by the
-            # manager. Older queued rows lack that request and cannot be replayed.
-            db.execute("UPDATE jobs SET status='interrupted', phase='سرور پیش از پایان درخواست متوقف شد', completed_at=? WHERE status IN ('loading','running','switching') OR (status='queued' AND request_json IS NULL)", (utc_now(),))
+            db.execute("UPDATE jobs SET status='interrupted', phase='سرور پیش از پایان درخواست متوقف شد', completed_at=? WHERE status IN ('queued','loading','running','switching')", (utc_now(),))
 
     def connect(self):
         db = sqlite3.connect(DB_PATH, timeout=10, check_same_thread=False)
@@ -209,81 +132,14 @@ class Database:
 
     def insert_job(self, job: dict):
         with self.lock, self.connect() as db:
-            db.execute("INSERT INTO jobs(id,mode,status,progress,phase,prompt,params,created_at,execution_target) VALUES(?,?,?,?,?,?,?,?,?)",
-                       (job["id"], job["mode"], job["status"], job["progress"], job["phase"], job["prompt"], json.dumps(job["params"], ensure_ascii=False), job["created_at"], json.dumps(job["execution_target"], ensure_ascii=False)))
-
-    def find_idempotent_job(self, key: str, request_hash: str):
-        with self.connect() as db:
-            row = db.execute("SELECT * FROM jobs WHERE idempotency_key=?", (key,)).fetchone()
-        if not row:
-            return None
-        existing = self.row_to_dict(row)
-        if existing.get("request_hash") != request_hash:
-            raise IdempotencyConflict("Idempotency-Key was already used for a different request")
-        return existing
-
-    def insert_idempotent_job(self, job: dict, key: str, request_hash: str, request: dict):
-        """Atomically bind a key to one canonical request and persist its Job."""
-        receipt = job.get("execution_receipt")
-        if not isinstance(receipt, dict):
-            target = job["execution_target"]
-            receipt = {
-                "schema_version": 1,
-                "provider_job_id": job["id"],
-                "execution_target": target,
-                "operation_id": target["operation_id"],
-                "status": "queued",
-                "dispatched_at": None,
-                "terminal_at": None,
-                "worker": {"instance_id": None, "pid": None, "started_at": None,
-                           "heartbeat_at": None, "alive": False},
-            }
-            job["execution_receipt"] = receipt
-        db = self.connect()
-        try:
-            db.execute("BEGIN IMMEDIATE")
-            existing = db.execute("SELECT * FROM jobs WHERE idempotency_key=?", (key,)).fetchone()
-            if existing:
-                db.commit()
-                row = self.row_to_dict(existing)
-                if row.get("request_hash") != request_hash:
-                    raise IdempotencyConflict("Idempotency-Key was already used for a different request")
-                return False, row
-            db.execute(
-                "INSERT INTO jobs(id,mode,status,progress,phase,prompt,params,created_at,execution_target,idempotency_key,request_hash,request_json,execution_receipt) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (job["id"], job["mode"], job["status"], job["progress"], job["phase"], job["prompt"],
-                 json.dumps(job["params"], ensure_ascii=False), job["created_at"],
-                 json.dumps(job["execution_target"], ensure_ascii=False), key, request_hash,
-                 json.dumps(request, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
-                 json.dumps(job["execution_receipt"], ensure_ascii=False, sort_keys=True, separators=(",", ":"))),
-            )
-            db.commit()
-            row = db.execute("SELECT * FROM jobs WHERE id=?", (job["id"],)).fetchone()
-            return True, self.row_to_dict(row)
-        except sqlite3.IntegrityError:
-            db.rollback()
-            # The unique index is the final arbiter across separate managers.
-            with self.connect() as lookup:
-                row = lookup.execute("SELECT * FROM jobs WHERE idempotency_key=?", (key,)).fetchone()
-            if not row:
-                raise
-            existing = self.row_to_dict(row)
-            if existing.get("request_hash") != request_hash:
-                raise IdempotencyConflict("Idempotency-Key was already used for a different request")
-            return False, existing
-        finally:
-            db.close()
-
-    def recoverable_queued_jobs(self):
-        with self.connect() as db:
-            rows = db.execute("SELECT * FROM jobs WHERE status='queued' AND request_json IS NOT NULL ORDER BY created_at,id").fetchall()
-        return [self.row_to_dict(row) for row in rows]
+            db.execute("INSERT INTO jobs(id,mode,status,progress,phase,prompt,params,created_at) VALUES(?,?,?,?,?,?,?,?)",
+                       (job["id"], job["mode"], job["status"], job["progress"], job["phase"], job["prompt"], json.dumps(job["params"], ensure_ascii=False), job["created_at"]))
 
     def update_job(self, job_id: str, **fields):
         if not fields:
             return
-        allowed = {"status", "progress", "phase", "output_path", "error", "started_at", "completed_at", "elapsed_seconds", "params", "runtime_identity", "identity_verified", "execution_receipt"}
-        values = {k: (json.dumps(v, ensure_ascii=False, sort_keys=True, separators=(",", ":")) if k in ("params", "runtime_identity", "execution_receipt") else v) for k, v in fields.items() if k in allowed}
+        allowed = {"status", "progress", "phase", "output_path", "error", "started_at", "completed_at", "elapsed_seconds", "params"}
+        values = {k: (json.dumps(v, ensure_ascii=False) if k == "params" else v) for k, v in fields.items() if k in allowed}
         if not values:
             return
         sql = ",".join(f"{k}=?" for k in values)
@@ -303,20 +159,16 @@ class Database:
     @staticmethod
     def row_to_dict(row):
         d = dict(row)
-        for key, fallback in (("params", {}), ("execution_target", None), ("runtime_identity", None), ("request_json", None), ("execution_receipt", None)):
-            try:
-                d[key] = json.loads(d.get(key)) if d.get(key) else fallback
-            except Exception:
-                d[key] = fallback
-        d["identity_verified"] = d.get("identity_verified") is True or d.get("identity_verified") == 1
+        try:
+            d["params"] = json.loads(d.get("params") or "{}")
+        except Exception:
+            d["params"] = {}
         return d
 
 
 class WorkerHandle:
     def __init__(self, mode: str, on_event):
         self.mode = mode
-        self.instance_id = uuid.uuid4().hex
-        self.started_at = utc_now()
         self.on_event = on_event
         self.process = None
         self.ready = threading.Event()
@@ -334,7 +186,6 @@ class WorkerHandle:
             "HF_DATASETS_OFFLINE": "1",
             "HF_HUB_DISABLE_TELEMETRY": "1",
             "PYTHONUNBUFFERED": "1",
-            "STUDIO_WORKER_INSTANCE_ID": self.instance_id,
         })
         python = BASE / "venv" / ("hidream" if mode == "image" else "kandinsky") / "bin/python"
         if not python.is_file():
@@ -417,131 +268,11 @@ class StudioManager:
         self.active_done = None
         self.active_cancel_requested = False
         self.jobs_cache = {}
-        self.loaded_model_attestation = {"schema_version": 1, "state": "unloaded", "failure_reasons": []}
         self.last_error = None
         self.switch_revision = 0
         self._stop = False
-        self._mark_recovered_dispatches_ambiguous()
-        self._recover_persisted_jobs()
         self._thread = threading.Thread(target=self._coordinator, daemon=True)
         self._thread.start()
-
-    def _recover_persisted_jobs(self):
-        """Rebuild the in-memory queue from durable queued requests after restart."""
-        for stored in self.db.recoverable_queued_jobs():
-            request = stored.get("request_json")
-            if not isinstance(request, dict):
-                continue
-            job = {**stored, "request": request, "done": threading.Event()}
-            self.jobs_cache[stored["id"]] = job
-            self.task_queue.put({"kind": "job", "job_id": stored["id"]})
-
-    def _mark_recovered_dispatches_ambiguous(self):
-        """Never requeue a Job whose persisted receipt says dispatch already began."""
-        for stored in self.db.list_jobs(10000):
-            receipt = stored.get("execution_receipt")
-            if not isinstance(receipt, dict) or not receipt.get("dispatched_at"):
-                continue
-            if stored.get("status") not in {"loading", "running", "switching", "interrupted"}:
-                continue
-            receipt = json.loads(json.dumps(receipt))
-            receipt["status"] = "ambiguous"
-            receipt.setdefault("worker", {})
-            if not isinstance(receipt["worker"], dict):
-                receipt["worker"] = {}
-            receipt["worker"]["alive"] = False
-            receipt["recovered_at"] = utc_now()
-            self.db.update_job(stored["id"], execution_receipt=receipt)
-
-    def _set_execution_receipt(
-        self,
-        job_id: str,
-        status: str,
-        *,
-        worker: "WorkerHandle | None" = None,
-        heartbeat_at: str | None = None,
-        terminal: bool = False,
-        job_updates: dict | None = None,
-    ) -> dict | None:
-        job = self.jobs_cache.get(job_id)
-        if not job:
-            job = self.db.get_job(job_id)
-        if not job:
-            return None
-        job_updates = job_updates or {}
-        job.update(job_updates)
-        if not isinstance(job.get("execution_receipt"), dict):
-            if job_updates:
-                self.db.update_job(job_id, **job_updates)
-            return None
-        receipt = json.loads(json.dumps(job["execution_receipt"], ensure_ascii=False))
-        receipt.setdefault("worker", {})
-        if not isinstance(receipt["worker"], dict):
-            receipt["worker"] = {}
-        if receipt.get("provider_job_id") != job_id or receipt.get("execution_target") != job.get("execution_target"):
-            receipt["status"] = "ambiguous"
-            receipt["worker"]["alive"] = False
-            receipt["error"] = "persisted execution receipt did not match its Job"
-        else:
-            dispatched = bool(receipt.get("dispatched_at"))
-            worker_required = status in {"dispatching", "running", "succeeded", "ambiguous"}
-            worker_required = worker_required or (
-                status in {"failed", "cancelled"} and dispatched
-            )
-            if worker_required and (
-                worker is None
-                or not isinstance(worker.instance_id, str)
-                or not re.fullmatch(r"[a-f0-9]{32}", worker.instance_id)
-                or not worker.process
-                or not isinstance(worker.process.pid, int)
-                or worker.process.pid <= 0
-            ):
-                receipt["status"] = "ambiguous"
-                receipt["worker"]["alive"] = False
-                receipt["error"] = "required Worker receipt identity is unavailable"
-                job["execution_receipt"] = receipt
-                self.db.update_job(job_id, execution_receipt=receipt, **job_updates)
-                return receipt
-            terminal_statuses = {"succeeded", "failed", "cancelled", "ambiguous"}
-            if receipt.get("status") not in terminal_statuses or status in terminal_statuses:
-                receipt["status"] = status
-            if worker is not None:
-                receipt["worker"] = {
-                    "instance_id": worker.instance_id,
-                    "pid": worker.process.pid if worker.process else None,
-                    "started_at": worker.started_at,
-                    "heartbeat_at": heartbeat_at or receipt.get("worker", {}).get("heartbeat_at"),
-                    "alive": bool(worker.process and worker.process.poll() is None),
-                }
-            elif heartbeat_at:
-                receipt["worker"]["heartbeat_at"] = heartbeat_at
-            if status == "dispatching" and receipt.get("dispatched_at") is None:
-                receipt["dispatched_at"] = utc_now()
-            if terminal and status in terminal_statuses:
-                receipt["terminal_at"] = utc_now()
-        job["execution_receipt"] = receipt
-        self.db.update_job(job_id, execution_receipt=receipt, **job_updates)
-        return receipt
-
-    def get_execution_receipt(self, job_id: str):
-        stored = self.db.get_job(job_id)
-        if not stored:
-            raise KeyError("درخواست پیدا نشد")
-        receipt = stored.get("execution_receipt")
-        if not isinstance(receipt, dict):
-            raise RuntimeError("Execution receipt is unavailable")
-        receipt = json.loads(json.dumps(receipt, ensure_ascii=False))
-        worker_data = receipt.get("worker") or {}
-        with self.lock:
-            worker = getattr(self, "worker", None)
-            worker_data["alive"] = bool(
-                worker
-                and worker.instance_id == worker_data.get("instance_id")
-                and worker.process
-                and worker.process.poll() is None
-            )
-        receipt["worker"] = worker_data
-        return receipt
 
     def set_mode(self, mode: str):
         if MAINTENANCE_LOCK.exists():
@@ -557,30 +288,15 @@ class StudioManager:
             self.model_detail = "مدل انتخاب شد؛ تعویض پس از پایان کار جاری انجام می‌شود"
             self.task_queue.put({"kind": "switch", "mode": mode, "revision": revision})
 
-    def submit(self, payload: dict, idempotency_key: str | None = None):
+    def submit(self, payload: dict):
         if MAINTENANCE_LOCK.exists():
             raise MaintenanceModeError("پنل موقتاً در حال نگهداری است؛ درخواست جدید پذیرفته نمی‌شود.")
-        if not isinstance(idempotency_key, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", idempotency_key):
-            raise ValueError("Idempotency-Key is required and must contain 1-128 safe ASCII characters")
-        canonical_request = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-        request_hash = hashlib.sha256(canonical_request.encode("utf-8")).hexdigest()
-        replay = self.db.find_idempotent_job(idempotency_key, request_hash)
-        if replay:
-            return {"job_id": replay["id"], "status": replay["status"], "idempotent_replay": True}
-        requested_target = payload.get("execution_target")
-        legacy_request = requested_target is None
-        if legacy_request:
-            mode = payload.get("mode")
-        else:
-            mode = next((name for name, spec in PINNED_TARGETS.items() if isinstance(requested_target, dict) and requested_target.get("engine") == spec["engine"]), None)
-            if payload.get("mode") is not None and payload.get("mode") != mode:
-                raise ValueError("mode با engine موجود در execution_target سازگار نیست")
+        mode = payload.get("mode")
         if mode not in ("image", "video"):
             raise ValueError("حالت تولید نامعتبر است")
-        if legacy_request:
-            with self.lock:
-                if mode != self.selected_mode:
-                    raise ValueError("حالت پنل تغییر کرده است؛ صفحه را تازه‌سازی کنید")
+        with self.lock:
+            if mode != self.selected_mode:
+                raise ValueError("حالت پنل تغییر کرده است؛ صفحه را تازه‌سازی کنید")
 
         params = payload.get("params") or {}
         if not isinstance(params, dict):
@@ -589,15 +305,6 @@ class StudioManager:
         allowed_video_modes = {"t2av", "i2av", "first_last", "a2v", "v2a"}
         if mode == "video" and generation_mode not in allowed_video_modes:
             raise ValueError("نوع تولید ویدئو پشتیبانی نمی‌شود")
-        if legacy_request:
-            # Keep the old mode/params contract explicit; its operation comes from the same existing UI fields.
-            operation_id = generation_mode if mode == "video" else ("image_edit" if payload.get("files") else "text_to_image")
-            backend = (("diffusers" if operation_id in ("t2av", "i2av") else "native") if mode == "video" else "hidream")
-            requested_target = {"engine": PINNED_TARGETS[mode]["engine"], "model_id": PINNED_TARGETS[mode]["model_id"], "revision": PINNED_TARGETS[mode]["revision"], "operation_id": operation_id, "backend": backend}
-        target = validate_execution_target(requested_target, mode)
-        expected_operation = generation_mode if mode == "video" else ("image_edit" if payload.get("files") else "text_to_image")
-        if target["operation_id"] != expected_operation:
-            raise ValueError("operation_id با پارامترهای همین درخواست سازگار نیست")
 
         job_id = uuid.uuid4().hex[:12]
         created = utc_now()
@@ -704,31 +411,16 @@ class StudioManager:
                 "phase": "در صف انتظار", "prompt": str(prepared.get("prompt", ""))[:1200],
                 "params": {k: v for k, v in prepared.items() if k not in ("uploaded_paths", "uploaded_files", "output_path")},
                 "created_at": created, "output_path": None, "error": None,
-                "execution_target": target, "runtime_identity": None, "identity_verified": False,
-                "execution_receipt": {
-                    "schema_version": 1,
-                    "provider_job_id": job_id,
-                    "execution_target": target,
-                    "operation_id": target["operation_id"],
-                    "status": "queued",
-                    "dispatched_at": None,
-                    "terminal_at": None,
-                    "worker": {"instance_id": None, "pid": None, "started_at": None,
-                               "heartbeat_at": None, "alive": False},
-                },
-                "target_source": "legacy" if legacy_request else "explicit",
             }
             with self.lock:
                 if MAINTENANCE_LOCK.exists():
                     raise MaintenanceModeError("پنل وارد حالت نگهداری شد؛ فایل‌های موقت پاک و درخواست ثبت نشد.")
-                if legacy_request and mode != self.selected_mode:
+                if mode != self.selected_mode:
                     raise ValueError("حالت تولید هنگام بارگذاری فایل تغییر کرد؛ دوباره درخواست را ثبت کنید")
-                inserted, saved = self.db.insert_idempotent_job(job, idempotency_key, request_hash, prepared)
-                if inserted:
-                    self.jobs_cache[job_id] = {**job, "request": prepared, "done": threading.Event(), "idempotency_key": idempotency_key, "request_hash": request_hash}
-                    self.task_queue.put({"kind": "job", "job_id": job_id})
-                    return {"job_id": job_id, "status": "queued", "idempotent_replay": False}
-                return {"job_id": saved["id"], "status": saved["status"], "idempotent_replay": True}
+                self.db.insert_job(job)
+                self.jobs_cache[job_id] = {**job, "request": prepared, "done": threading.Event()}
+                self.task_queue.put({"kind": "job", "job_id": job_id})
+            return job_id
         except Exception:
             for raw_path in saved_files:
                 try:
@@ -776,7 +468,6 @@ class StudioManager:
                 job["status"] = "cancelled"
                 job["phase"] = "درخواست از صف لغو شد"
                 self.db.update_job(job_id, status="cancelled", phase=job["phase"], completed_at=utc_now())
-                self._set_execution_receipt(job_id, "cancelled", terminal=True)
                 job["done"].set()
                 self._cleanup_job_uploads(job)
                 return "queued_cancelled"
@@ -799,44 +490,6 @@ class StudioManager:
                 self.model_state = "error"
                 self.model_detail = "بارگذاری مدل ناموفق بود"
                 self.last_error = event.get("error")
-            elif et == "runtime_attestation":
-                record = event.get("attestation")
-                if isinstance(record, dict) and record.get("state") in ("unloaded", "unverified", "verified"):
-                    # The Worker event is a read-only result; no route performs a load.
-                    self.loaded_model_attestation = json.loads(json.dumps(record, ensure_ascii=False))
-            elif et == "runtime_identity":
-                job_id = event.get("job_id")
-                job = self.jobs_cache.get(job_id)
-                if job:
-                    identity = event.get("identity") if isinstance(event.get("identity"), dict) else None
-                    verified = identity_verification(job["execution_target"], identity)
-                    job["runtime_identity"] = identity
-                    job["identity_verified"] = verified
-                    self.db.update_job(job_id, runtime_identity=identity, identity_verified=int(verified))
-                    if not verified:
-                        updates = {
-                            "status": "failed",
-                            "phase": "هویت Runtime با هدف درخواست‌شده مطابقت ندارد",
-                            "error": "Runtime identity verification failed",
-                            "completed_at": utc_now(),
-                        }
-                        job.update(updates)
-                        self._set_execution_receipt(
-                            job_id, "failed", worker=source, terminal=True, job_updates=updates
-                        )
-                        job["done"].set()
-            elif et == "worker_heartbeat":
-                job_id = event.get("job_id")
-                job = self.jobs_cache.get(job_id)
-                heartbeat = event.get("heartbeat_at")
-                if job and event.get("worker_instance_id") == source.instance_id and isinstance(heartbeat, str):
-                    receipt = self._set_execution_receipt(job_id, "running", worker=source, heartbeat_at=heartbeat)
-                    if receipt is None or receipt.get("status") == "ambiguous":
-                        job["status"] = "failed"
-                        job["error"] = "Worker heartbeat receipt mismatch"
-                        job["completed_at"] = utc_now()
-                        self.db.update_job(job_id, status="failed", error=job["error"], completed_at=job["completed_at"])
-                        job["done"].set()
             elif et in ("progress", "job_started", "job_completed", "job_failed", "job_cancelled"):
                 job_id = event.get("job_id")
                 job = self.jobs_cache.get(job_id)
@@ -846,7 +499,6 @@ class StudioManager:
                         job["phase"] = event.get("phase", "در حال اجرا")
                         job["started_at"] = event.get("started_at", utc_now())
                         self.db.update_job(job_id, status="running", phase=job["phase"], started_at=job["started_at"])
-                        self._set_execution_receipt(job_id, "running", worker=source, heartbeat_at=job["started_at"])
                     elif et == "progress":
                         job["progress"] = max(0, min(99.5, float(event.get("progress", job.get("progress", 0)))))
                         job["phase"] = event.get("phase", "در حال پردازش")
@@ -854,53 +506,32 @@ class StudioManager:
                         job["total_steps"] = event.get("total_steps")
                         self.db.update_job(job_id, progress=job["progress"], phase=job["phase"])
                     elif et == "job_completed":
-                        updates = {
-                            "status": "completed",
-                            "progress": 100,
-                            "phase": "تولید با موفقیت پایان یافت",
-                            "output_path": event.get("output_path"),
-                            "elapsed_seconds": event.get("elapsed_seconds"),
-                            "completed_at": utc_now(),
-                        }
-                        job.update(updates)
-                        self._set_execution_receipt(
-                            job_id, "succeeded", worker=source, terminal=True, job_updates=updates
-                        )
+                        job["status"] = "completed"
+                        job["progress"] = 100
+                        job["phase"] = "تولید با موفقیت پایان یافت"
+                        job["output_path"] = event.get("output_path")
+                        job["elapsed_seconds"] = event.get("elapsed_seconds")
+                        job["completed_at"] = utc_now()
+                        self.db.update_job(job_id, status="completed", progress=100, phase=job["phase"], output_path=job["output_path"], elapsed_seconds=job["elapsed_seconds"], completed_at=job["completed_at"])
                         job["done"].set()
                     elif et == "job_cancelled":
-                        updates = {
-                            "status": "cancelled",
-                            "phase": "درخواست متوقف شد؛ مدل برای آزادسازی منابع تخلیه شد",
-                            "completed_at": utc_now(),
-                        }
-                        job.update(updates)
-                        self._set_execution_receipt(
-                            job_id, "cancelled", worker=source, terminal=True, job_updates=updates
-                        )
+                        job["status"] = "cancelled"
+                        job["phase"] = "درخواست متوقف شد؛ مدل برای آزادسازی منابع تخلیه شد"
+                        job["completed_at"] = utc_now()
+                        self.db.update_job(job_id, status="cancelled", phase=job["phase"], completed_at=job["completed_at"])
                         job["done"].set()
                     elif et == "job_failed":
-                        updates = {
-                            "status": "failed",
-                            "phase": "تولید ناموفق بود",
-                            "error": event.get("error", "خطای نامشخص")[-6000:],
-                            "completed_at": utc_now(),
-                        }
-                        job.update(updates)
-                        self._set_execution_receipt(
-                            job_id, "failed", worker=source, terminal=True, job_updates=updates
-                        )
+                        job["status"] = "failed"
+                        job["phase"] = "تولید ناموفق بود"
+                        job["error"] = event.get("error", "خطای نامشخص")[-6000:]
+                        job["completed_at"] = utc_now()
+                        self.db.update_job(job_id, status="failed", phase=job["phase"], error=job["error"], completed_at=job["completed_at"])
                         job["done"].set()
             elif et == "unloaded":
                 self.model_state = "unloaded"
                 self.loaded_mode = None
                 self.model_detail = "مدل تخلیه شد"
             elif et == "process_exit":
-                current_attestation = getattr(self, "loaded_model_attestation", {"state": "unloaded"})
-                if current_attestation.get("worker", {}).get("pid") == getattr(source.process, "pid", None) and current_attestation.get("state") != "unloaded":
-                    self.loaded_model_attestation = {
-                        "schema_version": 1, "state": "unverified",
-                        "failure_reasons": ["worker_exited_without_unload_attestation"],
-                    }
                 if self.model_state not in ("switching", "unloaded") and self.loaded_mode == source.mode:
                     self.model_state = "error"
                     self.model_detail = "فرایند مدل متوقف شد"
@@ -908,28 +539,14 @@ class StudioManager:
                     job = self.jobs_cache.get(self.active_job_id)
                     if job and not job["done"].is_set():
                         if self.active_cancel_requested:
-                            updates = {
-                                "status": "cancelled",
-                                "phase": "درخواست هنگام بارگذاری/اجرا لغو شد",
-                                "completed_at": utc_now(),
-                            }
-                            job.update(updates)
-                            self._set_execution_receipt(
-                                job["id"], "cancelled", worker=source, terminal=True,
-                                job_updates=updates,
-                            )
+                            job["status"] = "cancelled"
+                            job["phase"] = "درخواست هنگام بارگذاری/اجرا لغو شد"
+                            self.db.update_job(job["id"], status="cancelled", phase=job["phase"], completed_at=utc_now())
                         else:
-                            updates = {
-                                "status": "failed",
-                                "phase": "فرایند مدل به‌طور غیرمنتظره متوقف شد",
-                                "error": "Worker exited unexpectedly",
-                                "completed_at": utc_now(),
-                            }
-                            job.update(updates)
-                            self._set_execution_receipt(
-                                job["id"], "ambiguous", worker=source,
-                                job_updates=updates,
-                            )
+                            job["status"] = "failed"
+                            job["phase"] = "فرایند مدل به‌طور غیرمنتظره متوقف شد"
+                            job["error"] = "Worker exited unexpectedly"
+                            self.db.update_job(job["id"], status="failed", phase=job["phase"], error=job["error"], completed_at=utc_now())
                         job["done"].set()
             self.cv.notify_all()
 
@@ -942,20 +559,6 @@ class StudioManager:
         self.model_state = "switching"
         self.model_detail = "در حال تخلیه مدل قبلی و آزادسازی GPU1"
         old.stop(timeout=60)
-        current_attestation = getattr(self, "loaded_model_attestation", {})
-        if current_attestation.get("worker", {}).get("pid") == getattr(old.process, "pid", None) and current_attestation.get("state") != "unloaded":
-            if old.process.poll() == 0:
-                self.loaded_model_attestation = {
-                    "schema_version": 1, "state": "unloaded",
-                    "worker": current_attestation.get("worker"), "unloaded_at": time.time(),
-                    "failure_reasons": [],
-                }
-            else:
-                self.loaded_model_attestation = {
-                    "schema_version": 1, "state": "unverified",
-                    "worker": current_attestation.get("worker"),
-                    "failure_reasons": ["worker_terminated_without_successful_unload"],
-                }
         self.worker = None
         self.loaded_mode = None
         self.model_state = "unloaded"
@@ -979,21 +582,7 @@ class StudioManager:
         gpu1 = next((row for row in rows if row.get("uuid") == GPU1_UUID), None)
         if not gpu1:
             raise RuntimeError("GPU1 با شناسه سخت‌افزاری مورد انتظار در دسترس نیست")
-        memory_used_mib = gpu1.get("memory_used_mib")
-        memory_total_mib = gpu1.get("memory_total_mib")
-        if (
-            isinstance(memory_used_mib, bool)
-            or not isinstance(memory_used_mib, int)
-            or isinstance(memory_total_mib, bool)
-            or not isinstance(memory_total_mib, int)
-            or memory_used_mib < 0
-            or memory_total_mib <= 0
-            or memory_used_mib > memory_total_mib
-        ):
-            raise RuntimeError(
-                "اطلاعات حافظه GPU1 ناموجود یا نامعتبر است؛ بارگذاری مدل متوقف شد"
-            )
-        free_mib = memory_total_mib - memory_used_mib
+        free_mib = gpu1["memory_total_mib"] - gpu1["memory_used_mib"]
         if free_mib < 22000:
             raise RuntimeError(f"حافظه آزاد GPU1 کافی نیست: {free_mib} MiB آزاد؛ حداقل 22000 MiB لازم است")
         self.model_state = "loading"
@@ -1061,40 +650,9 @@ class StudioManager:
                     job["phase"] = "مدل آماده شد؛ درخواست آغاز می‌شود"
                     self.db.update_job(job_id, status="loading", phase=job["phase"])
                     worker = self.worker
-                    if not worker or not worker.process or worker.process.poll() is not None:
-                        raise RuntimeError("Generation Studio Worker liveness is not confirmed before dispatch")
-                    dispatch_time = utc_now()
-                    receipt = self._set_execution_receipt(
-                        job_id, "dispatching", worker=worker, heartbeat_at=dispatch_time
-                    )
-                    if not receipt or receipt.get("status") != "dispatching":
-                        raise RuntimeError("Generation Studio execution receipt failed validation before dispatch")
-                worker.send({"type": "generate", "job_id": job_id, "request": job["request"], "execution_target": job["execution_target"]})
-                deadline = time.monotonic() + 1800
-                while not job["done"].is_set():
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        if self.worker is worker:
-                            worker.stop(timeout=5)
-                        self._set_execution_receipt(job_id, "ambiguous", worker=worker)
-                        raise TimeoutError("زمان اجرای درخواست از ۳۰ دقیقه بیشتر شد؛ نتیجه مبهم ثبت شد")
-                    job["done"].wait(timeout=min(1.0, remaining))
-                    if job["done"].is_set():
-                        break
-                    receipt = job.get("execution_receipt") or {}
-                    heartbeat = (receipt.get("worker") or {}).get("heartbeat_at")
-                    try:
-                        heartbeat_age = (
-                            datetime.now(timezone.utc)
-                            - datetime.fromisoformat(heartbeat).astimezone(timezone.utc)
-                        ).total_seconds()
-                    except (TypeError, ValueError):
-                        heartbeat_age = float("inf")
-                    if worker.process.poll() is not None or heartbeat_age > 10 or heartbeat_age < -5:
-                        if worker.process.poll() is None:
-                            worker.stop(timeout=5)
-                        self._set_execution_receipt(job_id, "ambiguous", worker=worker)
-                        raise RuntimeError("Generation Studio Worker liveness lost; result is ambiguous")
+                worker.send({"type": "generate", "job_id": job_id, "request": job["request"]})
+                if not job["done"].wait(timeout=1800):
+                    raise TimeoutError("زمان اجرای درخواست از ۳۰ دقیقه بیشتر شد")
                 if job["status"] == "cancelled":
                     # Cancellation exits the worker to guarantee clean GPU release.
                     if self.worker:
@@ -1103,37 +661,14 @@ class StudioManager:
                 with self.lock:
                     if not job["done"].is_set():
                         if self.active_cancel_requested:
-                            updates = {
-                                "status": "cancelled",
-                                "phase": "درخواست هنگام بارگذاری/اجرا لغو شد",
-                                "completed_at": utc_now(),
-                            }
-                            job.update(updates)
-                            receipt = job.get("execution_receipt") or {}
-                            has_dispatch = bool(receipt.get("dispatched_at"))
-                            worker = self.worker if has_dispatch else None
-                            self._set_execution_receipt(
-                                job_id, "cancelled", worker=worker, terminal=True,
-                                job_updates=updates,
-                            )
+                            job["status"] = "cancelled"
+                            job["phase"] = "درخواست هنگام بارگذاری/اجرا لغو شد"
+                            self.db.update_job(job_id, status="cancelled", phase=job["phase"], completed_at=utc_now())
                         else:
-                            updates = {
-                                "status": "failed",
-                                "phase": "خطا در اجرای درخواست",
-                                "error": str(exc),
-                                "completed_at": utc_now(),
-                            }
-                            job.update(updates)
-                            receipt = job.get("execution_receipt") or {}
-                            has_dispatch = bool(receipt.get("dispatched_at"))
-                            worker = self.worker if has_dispatch else None
-                            self._set_execution_receipt(
-                                job_id,
-                                "ambiguous" if has_dispatch else "failed",
-                                worker=worker,
-                                terminal=not has_dispatch,
-                                job_updates=updates,
-                            )
+                            job["status"] = "failed"
+                            job["phase"] = "خطا در اجرای درخواست"
+                            job["error"] = str(exc)
+                            self.db.update_job(job_id, status="failed", phase=job["phase"], error=job["error"], completed_at=utc_now())
                             self.last_error = str(exc)
                             self.model_detail = str(exc)[:500]
                         job["done"].set()
@@ -1156,13 +691,11 @@ class StudioManager:
             last_error = self.last_error
             queue_size = self.task_queue.qsize()
         return {
-            "api_version": API_VERSION,
-            "server_version": SERVER_VERSION,
             "selected_mode": selected_mode,
             "loaded_mode": loaded_mode,
             "model_state": model_state,
-            "model_detail": self._public_error(model_detail),
-            "last_error": self._public_error(last_error),
+            "model_detail": model_detail,
+            "last_error": last_error,
             "active_job": self._public_job(active) if active else None,
             "queued_count": len(queued),
             "queue_depth": queue_size,
@@ -1171,30 +704,18 @@ class StudioManager:
         }
 
     @staticmethod
-    def _public_error(value):
-        if not value:
-            return value
-        text = str(value).splitlines()[0][:600]
-        text = re.sub(r"""(?:"/[^"\n]*"|'/[^'\n]*'|/(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+)""", "[path]", text)
-        return text
-
-    @classmethod
-    def _public_job(cls, job):
+    def _public_job(job):
         if not job:
             return None
-        fields = ("id", "mode", "status", "progress", "phase", "prompt", "created_at", "completed_at", "error", "elapsed_seconds", "step", "total_steps", "execution_target", "runtime_identity", "identity_verified")
-        public = {k: job.get(k) for k in fields}
-        public["error"] = cls._public_error(public.get("error"))
-        if job.get("output_path"):
-            public["download_url"] = f"/api/jobs/{job['id']}/file"
-        return public
+        return {k: job.get(k) for k in ("id", "mode", "status", "progress", "phase", "prompt", "created_at", "output_path", "error", "elapsed_seconds", "step", "total_steps")}
 
     def jobs(self):
-        return [self._public_job(j) for j in self.db.list_jobs(40)]
-
-    def get_runtime_attestation(self):
-        with self.lock:
-            return json.loads(json.dumps(self.loaded_model_attestation, ensure_ascii=False))
+        result = []
+        cache_ids = set()
+        for j in self.db.list_jobs(40):
+            cache_ids.add(j["id"])
+            result.append(j)
+        return result
 
     def shutdown(self):
         self._stop = True
@@ -1210,8 +731,7 @@ CONFIG = load_config()
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "AI-Generation-Studio/1.5"
-    _TAILSCALE_NETWORK = ipaddress.ip_network("100.64.0.0/10")
+    server_version = "AIStudio/1.0"
 
     def log_message(self, fmt, *args):
         try:
@@ -1220,25 +740,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             pass
 
-    def _trusted_network_client(self):
-        try:
-            address = ipaddress.ip_address(self.client_address[0])
-            if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
-                address = address.ipv4_mapped
-            return (
-                address.is_loopback
-                or address.is_private
-                or address.is_link_local
-                or address in self._TAILSCALE_NETWORK
-            )
-        except (TypeError, ValueError):
-            return False
-
     def _auth(self):
-        # Studio's local/private/Tailscale network is the trusted boundary used by
-        # local clients such as MediaCore. Public network clients still need Basic.
-        if self._trusted_network_client():
-            return True
         header = self.headers.get("Authorization", "")
         try:
             scheme, token = header.split(" ", 1)
@@ -1275,7 +777,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = urlparse(self.path).path
         if path == "/health":
-            return self._json({"ok": True, "api_version": API_VERSION, "server_version": SERVER_VERSION})
+            return self._json({"ok": True})
         if not self._auth():
             return
         if path == "/":
@@ -1287,22 +789,13 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(raw)
             return
-        if path == "/api/version":
-            return self._json({"api_version": API_VERSION, "server_version": SERVER_VERSION})
-        if path == "/api/attestation":
-            return self._json(MANAGER.get_runtime_attestation())
-        if path == "/api/runtime":
-            return self._json({"api_version": API_VERSION, "authoritative": {"pinned_targets": {mode: {k: v for k, v in spec.items() if k != "operations"} | {"operations": sorted(spec["operations"])} for mode, spec in PINNED_TARGETS.items()}, "gpu_assignment": "GPU1"}, "unknown": ["per-job loaded runtime identity until Worker emits runtime_identity"], "empirical": {"active_runtime_identity": MANAGER.jobs_cache.get(MANAGER.active_job_id, {}).get("runtime_identity") if MANAGER.active_job_id else None}})
         if path == "/api/status":
             return self._json(MANAGER.status())
         if path == "/api/jobs":
-            return self._json({"jobs": MANAGER.jobs()})
-        receipt_match = re.fullmatch(r"/api/jobs/([a-f0-9]+)/receipt", path)
-        if receipt_match:
-            try:
-                return self._json(MANAGER.get_execution_receipt(receipt_match.group(1)))
-            except KeyError:
-                return self._json({"error": "درخواست پیدا نشد"}, 404)
+            rows = MANAGER.jobs()
+            for row in rows:
+                row["download_url"] = f"/api/jobs/{row['id']}/file" if row.get("output_path") else None
+            return self._json({"jobs": rows})
         m = re.fullmatch(r"/api/jobs/([a-f0-9]+)/file", path)
         if m:
             job = MANAGER.db.get_job(m.group(1))
@@ -1333,8 +826,8 @@ class Handler(BaseHTTPRequestHandler):
                 MANAGER.set_mode(payload.get("mode"))
                 return self._json({"ok": True, "status": MANAGER.status()}, 202)
             if path == "/api/jobs":
-                result = MANAGER.submit(payload, self.headers.get("Idempotency-Key"))
-                return self._json({"ok": True, **result}, 200 if result["idempotent_replay"] else 202)
+                job_id = MANAGER.submit(payload)
+                return self._json({"ok": True, "job_id": job_id}, 202)
             m = re.fullmatch(r"/api/jobs/([a-f0-9]+)/cancel", path)
             if m:
                 result = MANAGER.cancel(m.group(1))
@@ -1345,79 +838,14 @@ class Handler(BaseHTTPRequestHandler):
         except KeyError as exc:
             return self._json({"error": str(exc)}, 404)
         except ValueError as exc:
-            return self._json({"error": str(exc)}, 409 if isinstance(exc, IdempotencyConflict) else 400)
+            return self._json({"error": str(exc)}, 400)
         except Exception as exc:
             return self._json({"error": str(exc)}, 500)
 
 
-# TLS_ACCEPT_THREAD_FIX_V2
 class TLSHTTPServer(ThreadingHTTPServer):
-    """Bounded HTTPS server; TLS handshake runs outside the accept loop."""
     daemon_threads = True
-    block_on_close = False
     allow_reuse_address = True
-    request_queue_size = 64
-    max_request_threads = 32
-    tls_handshake_timeout = 8
-    client_socket_timeout = 120
-
-    def __init__(self, server_address, RequestHandlerClass, *args, **kwargs):
-        self._request_slots = threading.BoundedSemaphore(self.max_request_threads)
-        self.ssl_context = None
-        super().__init__(server_address, RequestHandlerClass, *args, **kwargs)
-
-    def get_request(self):
-        # Accept the TCP connection quickly. TLS handshake is explicitly deferred.
-        sock, client_address = super().get_request()
-        try:
-            if self.ssl_context is None:
-                raise RuntimeError("TLS SSLContext was not configured")
-            tls_sock = self.ssl_context.wrap_socket(
-                sock,
-                server_side=True,
-                do_handshake_on_connect=False,
-            )
-            return tls_sock, client_address
-        except Exception:
-            sock.close()
-            raise
-
-    def process_request(self, request, client_address):
-        # Do not wait for a free worker in the accept loop.
-        if not self._request_slots.acquire(blocking=False):
-            request.close()
-            return
-        thread = threading.Thread(
-            target=self.process_request_thread,
-            args=(request, client_address),
-            name="studio-https-client",
-            daemon=self.daemon_threads,
-        )
-        try:
-            thread.start()
-        except Exception:
-            self._request_slots.release()
-            request.close()
-            raise
-
-    def process_request_thread(self, request, client_address):
-        try:
-            request.settimeout(self.tls_handshake_timeout)
-            request.do_handshake()
-            request.settimeout(self.client_socket_timeout)
-        except (ssl.SSLError, OSError, TimeoutError):
-            try:
-                request.close()
-            except OSError:
-                pass
-            finally:
-                self._request_slots.release()
-            return
-
-        try:
-            super().process_request_thread(request, client_address)
-        finally:
-            self._request_slots.release()
 
 
 def main():
@@ -1442,7 +870,7 @@ def main():
             print(f"TLS certificate hot-reload failed; previous context remains active: {exc}", flush=True)
 
     signal.signal(signal.SIGHUP, reload_tls_certificate)
-    httpd.ssl_context = ctx
+    httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
     print(f"AI Generation Studio listening on https://{host}:{port}", flush=True)
     try:
         httpd.serve_forever(poll_interval=0.5)
